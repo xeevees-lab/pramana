@@ -10,9 +10,11 @@
   },
   "dependencies": {
     "firebase": "^12.18.0",
+    "leaflet": "^1.9.4",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
     "react-router-dom": "^6.28.0",
+    "supercluster": "^9.1.0",
     "zustand": "^5.0.0"
   },
   "devDependencies": {

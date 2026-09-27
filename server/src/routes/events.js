@@ -59,6 +59,8 @@ export default async function eventsRoutes(app) {
          status,
          location_name,
          country_code,
+         lat,
+         lng,
          image_url,
          image_attribution,
          article_count,

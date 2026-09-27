@@ -1,5 +1,6 @@
 import { query } from '../../db/pool.js';
 import { classifyTextTaxonomy } from '../intelligence/eventTaxonomy.js';
+import { resolveGeography } from '../intelligence/geography.js';
 
 /**
  * Infer news category from title and content keywords.
@@ -167,16 +168,21 @@ export async function clusterArticle(article) {
     console.warn('[Clusterer] Text similarity search fallback:', err.message);
   }
 
+  // Resolve real geographic coordinates if known
+  const geo = resolveGeography(`${article.title} ${article.summary || ''}`);
+
   // 3. No match found -> create a new Event
   const newEventRes = await query(
     `INSERT INTO events (
        title, summary, category, severity, status,
+       location_name, country_code, lat, lng,
        image_url, image_attribution, article_count, source_count,
        first_reported_at, last_updated_at, embedding, event_types
      ) VALUES (
        $1, $2, $3, $4, 'developing',
-       $5, $6, 1, 1,
-       $7, $7, $8, $9
+       $5, $6, $7, $8,
+       $9, $10, 1, 1,
+       $11, $11, $12, $13
      )
      RETURNING id, title`,
     [
@@ -184,6 +190,10 @@ export async function clusterArticle(article) {
       article.summary || article.title,
       category,
       severity,
+      geo?.name || null,
+      geo?.code || null,
+      geo?.lat || null,
+      geo?.lng || null,
       article.image_url || null,
       article.image_attribution || null,
       article.published_at || new Date(),

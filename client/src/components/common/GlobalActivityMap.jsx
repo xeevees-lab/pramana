@@ -1,131 +1,309 @@
-import { useState, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { Link } from 'react-router-dom';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import Supercluster from 'supercluster';
+
+// Fix default Leaflet asset paths if standard icons are referenced
+delete L.Icon.Default.prototype._getIconUrl;
+L.Icon.Default.mergeOptions({
+  iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
+  iconUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
+  shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
+});
 
 const REGIONS = [
-  {
-    id: 'north_america',
-    name: 'North America',
-    x: 165,
-    y: 95,
-    keywords: ['us', 'usa', 'united states', 'america', 'american', 'canada', 'trump', 'biden', 'washington', 'clancy', 'ford'],
-  },
-  {
-    id: 'latin_america',
-    name: 'Latin America',
-    x: 235,
-    y: 195,
-    keywords: ['latin america', 'brazil', 'mexico', 'colombia', 'argentina', 'venezuela', 'cuba', 'chile'],
-  },
-  {
-    id: 'europe_uk',
-    name: 'Europe & UK',
-    x: 375,
-    y: 85,
-    keywords: ['europe', 'uk', 'britain', 'british', 'france', 'french', 'germany', 'london', 'ireland', 'italy', 'spain', 'eu', 'parliament'],
-  },
-  {
-    id: 'eastern_europe',
-    name: 'Eastern Europe',
-    x: 430,
-    y: 75,
-    keywords: ['russia', 'russian', 'ukraine', 'ukrainian', 'poland', 'moscow', 'kyiv', 'belarus'],
-  },
-  {
-    id: 'middle_east',
-    name: 'Middle East',
-    x: 440,
-    y: 120,
-    keywords: ['middle east', 'iran', 'iranian', 'israel', 'israeli', 'gaza', 'syria', 'jordan', 'yemen', 'saudi', 'iraq', 'lebanon', 'palestine', 'west bank'],
-  },
-  {
-    id: 'africa',
-    name: 'Africa',
-    x: 390,
-    y: 160,
-    keywords: ['africa', 'african', 'nigeria', 'nigerian', 'sudan', 'kenya', 'south africa', 'congo', 'ethiopia', 'sharpeville'],
-  },
-  {
-    id: 'south_asia',
-    name: 'India & South Asia',
-    x: 495,
-    y: 130,
-    keywords: ['india', 'indian', 'delhi', 'mumbai', 'pakistan', 'bangladesh', 'nepal', 'sri lanka', 'modi', 'brics'],
-  },
-  {
-    id: 'east_asia',
-    name: 'East Asia',
-    x: 550,
-    y: 105,
-    keywords: ['china', 'chinese', 'beijing', 'japan', 'japanese', 'tokyo', 'korea', 'taiwan', 'hong kong'],
-  },
-  {
-    id: 'southeast_asia',
-    name: 'Southeast Asia',
-    x: 545,
-    y: 165,
-    keywords: ['indonesia', 'vietnam', 'philippines', 'singapore', 'thailand', 'malaysia', 'myanmar'],
-  },
-  {
-    id: 'oceania',
-    name: 'Oceania',
-    x: 610,
-    y: 215,
-    keywords: ['australia', 'australian', 'sydney', 'new zealand', 'pacific'],
-  },
+  { id: 'world', name: 'Global', center: [20, 10], zoom: 2 },
+  { id: 'americas', name: 'Americas', center: [25, -80], zoom: 3 },
+  { id: 'europe', name: 'Europe', center: [50, 15], zoom: 4 },
+  { id: 'middle_east', name: 'Middle East', center: [28, 45], zoom: 5 },
+  { id: 'south_asia', name: 'South Asia', center: [22, 78], zoom: 4 },
+  { id: 'east_asia', name: 'Asia-Pacific', center: [25, 115], zoom: 3 },
+  { id: 'africa', name: 'Africa', center: [2, 20], zoom: 3 },
 ];
 
-export default function GlobalActivityMap({ events = [] }) {
-  const [selectedRegionId, setSelectedRegionId] = useState(null);
+function formatTimeAgo(dateString) {
+  if (!dateString) return 'recently';
+  const diff = Date.now() - new Date(dateString).getTime();
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ago`;
+}
+
+export default function GlobalActivityMap({ events = [], activeCategory = 'all' }) {
+  const mapContainerRef = useRef(null);
+  const mapInstanceRef = useRef(null);
+  const markersLayerRef = useRef(null);
+  const superclusterRef = useRef(null);
+
   const [viewMode, setViewMode] = useState('map'); // 'map' | 'list'
+  const [selectedEvent, setSelectedEvent] = useState(null);
+  const [activeRegionId, setActiveRegionId] = useState('world');
+  const [categoryFilter, setCategoryFilter] = useState('all');
 
-  // Match real events to regions based on verified entity/text mention
-  const regionalData = useMemo(() => {
-    return REGIONS.map((region) => {
-      const matchingEvents = events.filter((e) => {
-        const text = `${e.title || ''} ${e.summary || ''} ${e.location_name || ''} ${e.country_code || ''}`.toLowerCase();
-        return region.keywords.some((kw) => {
-          // Word boundary regex to avoid partial substring false positives
-          const regex = new RegExp(`\\b${kw}\\b`, 'i');
-          return regex.test(text);
-        });
-      });
-
-      return {
-        ...region,
-        events: matchingEvents,
-        count: matchingEvents.length,
-      };
-    });
+  // Filter genuine geocoded events (lat and lng must be valid numbers)
+  const geocodedEvents = useMemo(() => {
+    return events.filter(
+      (e) =>
+        e.lat != null &&
+        e.lng != null &&
+        !isNaN(Number(e.lat)) &&
+        !isNaN(Number(e.lng))
+    );
   }, [events]);
 
-  const activeRegions = regionalData.filter((r) => r.count > 0);
-  const selectedRegion = regionalData.find((r) => r.id === selectedRegionId) || (activeRegions[0] || null);
+  // Apply map-level category filter
+  const displayedEvents = useMemo(() => {
+    if (categoryFilter === 'all') return geocodedEvents;
+    return geocodedEvents.filter(
+      (e) => (e.category || '').toLowerCase() === categoryFilter.toLowerCase()
+    );
+  }, [geocodedEvents, categoryFilter]);
+
+  // Available categories with counts for filter chips
+  const categoryChips = useMemo(() => {
+    const counts = {};
+    geocodedEvents.forEach((e) => {
+      const cat = (e.category || 'other').toLowerCase();
+      counts[cat] = (counts[cat] || 0) + 1;
+    });
+    const sorted = Object.entries(counts)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([cat]) => cat);
+    return ['all', ...sorted];
+  }, [geocodedEvents]);
+
+  // Initialize Leaflet Map
+  useEffect(() => {
+    if (viewMode !== 'map' || !mapContainerRef.current) return;
+
+    if (!mapInstanceRef.current) {
+      const map = L.map(mapContainerRef.current, {
+        center: [22, 15],
+        zoom: 2,
+        minZoom: 2,
+        maxZoom: 14,
+        zoomControl: false,
+        attributionControl: false,
+        worldCopyJump: true,
+      });
+
+      // Esri World Light Gray Canvas — Premium, institutional intelligence basemap without watermarks
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+        maxZoom: 16,
+        attribution: '&copy; <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a>, DeLorme, NAVTEQ',
+      }).addTo(map);
+
+      // Esri Light Gray Reference Layer for crisp boundary and city typography
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+        maxZoom: 16,
+      }).addTo(map);
+
+      // Attribution in subtle lower right
+      L.control.attribution({ position: 'bottomright', prefix: false })
+        .addAttribution('&copy; Esri &copy; OSM')
+        .addTo(map);
+
+      // Zoom Control in top right
+      L.control.zoom({ position: 'topright' }).addTo(map);
+
+      const markersLayer = L.layerGroup().addTo(map);
+      markersLayerRef.current = markersLayer;
+      mapInstanceRef.current = map;
+    }
+
+    return () => {
+      // Map cleanup handled when unmounting completely
+    };
+  }, [viewMode]);
+
+  // Build Supercluster index whenever displayedEvents change
+  useEffect(() => {
+    const points = displayedEvents.map((ev) => ({
+      type: 'Feature',
+      properties: { ...ev },
+      geometry: {
+        type: 'Point',
+        coordinates: [Number(ev.lng), Number(ev.lat)],
+      },
+    }));
+
+    const supercluster = new Supercluster({
+      radius: 45,
+      maxZoom: 12,
+    });
+    supercluster.load(points);
+    superclusterRef.current = supercluster;
+
+    updateMapClusters();
+  }, [displayedEvents]);
+
+  // Function to render markers and clusters based on current map viewport
+  const updateMapClusters = () => {
+    const map = mapInstanceRef.current;
+    const clusterIndex = superclusterRef.current;
+    const markersLayer = markersLayerRef.current;
+
+    if (!map || !clusterIndex || !markersLayer) return;
+
+    markersLayer.clearLayers();
+
+    const bounds = map.getBounds();
+    const bbox = [
+      bounds.getWest(),
+      bounds.getSouth(),
+      bounds.getEast(),
+      bounds.getNorth(),
+    ];
+    const zoom = Math.floor(map.getZoom());
+
+    const clusters = clusterIndex.getClusters(bbox, zoom);
+
+    clusters.forEach((feature) => {
+      const [lng, lat] = feature.geometry.coordinates;
+      const isCluster = feature.properties.cluster;
+
+      if (isCluster) {
+        const count = feature.properties.point_count;
+        const size = Math.min(48, Math.max(30, 26 + Math.log2(count) * 6));
+
+        const clusterIcon = L.divIcon({
+          html: `<div class="pramana-cluster-badge" style="width:${size}px; height:${size}px; line-height:${size}px;">${count}</div>`,
+          className: 'pramana-cluster-wrapper',
+          iconSize: [size, size],
+          iconAnchor: [size / 2, size / 2],
+        });
+
+        const marker = L.marker([lat, lng], { icon: clusterIcon });
+        marker.on('click', () => {
+          const expansionZoom = Math.min(
+            clusterIndex.getClusterExpansionZoom(feature.properties.cluster_id),
+            12
+          );
+          map.flyTo([lat, lng], expansionZoom, { duration: 0.8 });
+        });
+        marker.addTo(markersLayer);
+      } else {
+        const ev = feature.properties;
+        const severity = ev.severity || 'normal';
+
+        const singleIcon = L.divIcon({
+          html: `
+            <div class="pramana-map-marker pramana-marker--${severity}">
+              <span class="marker-pulse-ring"></span>
+              <span class="marker-core-dot"></span>
+            </div>
+          `,
+          className: 'pramana-marker-wrapper',
+          iconSize: [22, 22],
+          iconAnchor: [11, 11],
+          popupAnchor: [0, -11],
+        });
+
+        const marker = L.marker([lat, lng], { icon: singleIcon });
+
+        // Informative editorial popup with real data
+        const popupContent = `
+          <div class="pramana-map-popup">
+            <div class="popup-eyebrow">
+              <span class="popup-category">${(ev.category || 'World').toUpperCase()}</span>
+              <span class="popup-status status--${severity}">${(ev.status || 'Developing').toUpperCase()}</span>
+            </div>
+            <h4 class="popup-title">
+              <a href="/event/${ev.id}">${escapeHtml(ev.title || 'Untitled Event')}</a>
+            </h4>
+            <div class="popup-details">
+              <span class="popup-location">📍 ${escapeHtml(ev.location_name || ev.country_code || 'Geographic Signal')}</span>
+              <span class="popup-separator">·</span>
+              <span class="popup-time">${formatTimeAgo(ev.last_updated_at || ev.created_at)}</span>
+            </div>
+            <div class="popup-footer">
+              <span class="popup-sources">📰 ${ev.source_count || 1} independent source(s)</span>
+              <a href="/event/${ev.id}" class="popup-action-btn">Open Dossier →</a>
+            </div>
+          </div>
+        `;
+
+        marker.bindPopup(popupContent, {
+          maxWidth: 290,
+          className: 'pramana-custom-popup',
+        });
+
+        marker.on('click', () => {
+          setSelectedEvent(ev);
+        });
+
+        marker.addTo(markersLayer);
+      }
+    });
+  };
+
+  // Re-cluster on map movements
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    map.on('moveend', updateMapClusters);
+    return () => {
+      map.off('moveend', updateMapClusters);
+    };
+  }, []);
+
+  // Handle Region Quick Navigation
+  const handleRegionClick = (region) => {
+    setActiveRegionId(region.id);
+    if (mapInstanceRef.current) {
+      mapInstanceRef.current.flyTo(region.center, region.zoom, { duration: 1.0 });
+    }
+  };
+
+  // Safe HTML escaper for popup templates
+  function escapeHtml(str) {
+    if (!str) return '';
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  // Summary counts
+  const unmappedCount = Math.max(0, events.length - geocodedEvents.length);
 
   return (
     <div className="global-activity-card">
+      {/* 1. Header & Controls */}
       <div className="global-activity-header">
         <div>
-          <div className="global-activity-label">GEOGRAPHIC SIGNALS</div>
-          <h3 className="global-activity-title">Global Activity</h3>
+          <div className="global-activity-label">GEOGRAPHIC INTELLIGENCE</div>
+          <h3 className="global-activity-title">Global Activity Map</h3>
         </div>
+
         <div className="global-activity-controls">
-          <span className="global-activity-badge">
-            {activeRegions.length} Active Regions
+          <span className="global-activity-badge" title="Genuinely geocoded events plotted on map">
+            {displayedEvents.length} Plotted {unmappedCount > 0 && `· ${unmappedCount} unmapped`}
           </span>
+
           <div className="global-activity-tabs" role="tablist">
             <button
               type="button"
               className={`global-activity-tab ${viewMode === 'map' ? 'active' : ''}`}
               onClick={() => setViewMode('map')}
-              aria-label="World Map View"
+              aria-label="Interactive Map View"
             >
-              Map
+              Interactive Map
             </button>
             <button
               type="button"
               className={`global-activity-tab ${viewMode === 'list' ? 'active' : ''}`}
               onClick={() => setViewMode('list')}
-              aria-label="Regional List View"
+              aria-label="Regional Table View"
             >
               Regional List
             </button>
@@ -133,171 +311,148 @@ export default function GlobalActivityMap({ events = [] }) {
         </div>
       </div>
 
+      {/* 2. Interactive Map View */}
       {viewMode === 'map' ? (
-        <div className="global-activity-map-container">
-          <svg
-            viewBox="0 0 720 320"
-            className="global-activity-svg"
-            role="img"
-            aria-label="Minimalist Global Activity Map"
-          >
-            <defs>
-              <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
-                <feGaussianBlur stdDeviation="2" result="blur" />
-                <feComposite in="SourceGraphic" in2="blur" operator="over" />
-              </filter>
-            </defs>
+        <div className="map-view-wrapper">
+          {/* Quick Region Navigation Bar */}
+          <div className="map-region-toolbar" role="toolbar" aria-label="Region Quick Jump">
+            <span className="toolbar-label">REGIONS:</span>
+            {REGIONS.map((reg) => (
+              <button
+                key={reg.id}
+                type="button"
+                className={`region-nav-pill ${activeRegionId === reg.id ? 'active' : ''}`}
+                onClick={() => handleRegionClick(reg)}
+              >
+                {reg.name}
+              </button>
+            ))}
+          </div>
 
-            {/* Ocean background */}
-            <rect width="720" height="320" fill="var(--color-surface)" />
+          {/* Category Filter Chips Bar */}
+          <div className="map-category-toolbar" role="toolbar" aria-label="Map Category Filter">
+            <span className="toolbar-label">TOPIC:</span>
+            {categoryChips.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                className={`category-nav-pill ${categoryFilter === cat ? 'active' : ''}`}
+                onClick={() => setCategoryFilter(cat)}
+              >
+                {cat === 'all' ? 'All Plotted' : cat.charAt(0).toUpperCase() + cat.slice(1)}
+              </button>
+            ))}
+          </div>
 
-            {/* Subtle grid latitude/longitude lines */}
-            <line x1="0" y1="80" x2="720" y2="80" stroke="var(--color-border-light)" strokeWidth="0.5" strokeDasharray="3 3" />
-            <line x1="0" y1="160" x2="720" y2="160" stroke="var(--color-border)" strokeWidth="0.8" strokeDasharray="4 4" />
-            <line x1="0" y1="240" x2="720" y2="240" stroke="var(--color-border-light)" strokeWidth="0.5" strokeDasharray="3 3" />
-            <line x1="180" y1="0" x2="180" y2="320" stroke="var(--color-border-light)" strokeWidth="0.5" strokeDasharray="3 3" />
-            <line x1="360" y1="0" x2="360" y2="320" stroke="var(--color-border)" strokeWidth="0.8" strokeDasharray="4 4" />
-            <line x1="540" y1="0" x2="540" y2="320" stroke="var(--color-border-light)" strokeWidth="0.5" strokeDasharray="3 3" />
+          {/* Leaflet Map Canvas */}
+          <div className="leaflet-map-host" ref={mapContainerRef} />
 
-            {/* Minimalist World Continents (Light Grey Outline) */}
-            <g fill="var(--color-surface-tertiary)" stroke="var(--color-border)" strokeWidth="1" strokeLinejoin="round">
-              {/* North America */}
-              <path d="M 80 40 L 140 35 L 210 45 L 240 70 L 220 100 L 190 120 L 170 145 L 145 140 L 130 115 L 105 105 L 85 75 Z" />
-              {/* Greenland */}
-              <path d="M 250 25 L 290 20 L 295 45 L 260 55 Z" />
-              {/* South America */}
-              <path d="M 190 155 L 230 160 L 260 190 L 250 240 L 230 280 L 210 270 L 200 210 L 185 175 Z" />
-              {/* Europe & Western Eurasia */}
-              <path d="M 340 50 L 375 40 L 410 45 L 440 60 L 420 85 L 395 95 L 360 90 L 345 75 Z" />
-              {/* United Kingdom & Ireland */}
-              <path d="M 330 60 L 342 55 L 340 70 L 332 72 Z" />
-              {/* Africa */}
-              <path d="M 345 105 L 405 100 L 440 140 L 430 190 L 400 240 L 375 235 L 340 160 L 335 125 Z" />
-              {/* Asia / Russia */}
-              <path d="M 440 45 L 530 40 L 610 50 L 650 75 L 620 110 L 565 110 L 530 135 L 485 120 L 450 90 Z" />
-              {/* India / South Asia */}
-              <path d="M 470 125 L 515 125 L 505 165 L 485 160 Z" />
-              {/* Southeast Asia */}
-              <path d="M 540 140 L 575 145 L 585 175 L 550 180 Z" />
-              {/* Japan */}
-              <path d="M 625 90 L 640 85 L 635 110 L 620 112 Z" />
-              {/* Australia & New Zealand */}
-              <path d="M 570 200 L 635 195 L 650 240 L 585 245 Z" />
-              <path d="M 660 235 L 670 230 L 665 255 Z" />
-            </g>
-
-            {/* Regional Event Markers (Real Data Grounded) */}
-            {regionalData.map((reg) => {
-              if (reg.count === 0) return null;
-              const isSelected = selectedRegionId === reg.id;
-              const radius = Math.min(10, Math.max(5, 4 + Math.sqrt(reg.count) * 2));
-
-              return (
-                <g
-                  key={reg.id}
-                  className="global-activity-marker-group"
-                  onClick={() => setSelectedRegionId(isSelected ? null : reg.id)}
-                  style={{ cursor: 'pointer' }}
+          {/* Selected Event Inspection Dossier Card */}
+          {selectedEvent && (
+            <div className="map-selected-dossier-card">
+              <div className="dossier-card-left">
+                {selectedEvent.image_url ? (
+                  <img
+                    src={selectedEvent.image_url}
+                    alt=""
+                    className="dossier-card-image"
+                    loading="lazy"
+                    onError={(e) => {
+                      e.target.style.display = 'none';
+                      if (e.target.nextSibling) e.target.nextSibling.style.display = 'flex';
+                    }}
+                  />
+                ) : null}
+                <div
+                  className="dossier-card-fallback-thumb"
+                  style={{ display: selectedEvent.image_url ? 'none' : 'flex' }}
                 >
-                  {/* Subtle pulsing outer ripple */}
-                  <circle
-                    cx={reg.x}
-                    cy={reg.y}
-                    r={radius + 4}
-                    fill="var(--color-accent)"
-                    opacity="0.15"
-                    className="marker-pulse"
-                  />
-                  {/* Marker point */}
-                  <circle
-                    cx={reg.x}
-                    cy={reg.y}
-                    r={radius}
-                    fill={isSelected ? 'var(--color-accent-hover)' : 'var(--color-accent)'}
-                    stroke="#ffffff"
-                    strokeWidth="1.5"
-                    filter="url(#glow)"
-                  />
-                  {/* Marker label */}
-                  <text
-                    x={reg.x}
-                    y={reg.y - radius - 4}
-                    textAnchor="middle"
-                    fill="var(--color-ink-secondary)"
-                    fontSize="9"
-                    fontWeight="600"
-                    fontFamily="var(--font-sans)"
-                  >
-                    {reg.count}
-                  </text>
-                </g>
-              );
-            })}
-          </svg>
-
-          {/* Interactive Inspection Drawer/Card */}
-          {selectedRegion && selectedRegion.count > 0 && (
-            <div className="global-activity-popover">
-              <div className="global-activity-popover-header">
-                <div>
-                  <span className="global-activity-popover-tag">REGIONAL CLUSTER</span>
-                  <h4 className="global-activity-popover-title">{selectedRegion.name}</h4>
+                  <span>◈</span>
                 </div>
-                <span className="global-activity-popover-count">
-                  {selectedRegion.count} verified event{selectedRegion.count === 1 ? '' : 's'}
-                </span>
               </div>
-              <ul className="global-activity-popover-list">
-                {selectedRegion.events.slice(0, 3).map((ev) => (
-                  <li key={ev.id} className="global-activity-popover-item">
-                    <Link to={`/event/${ev.id}`} className="global-activity-popover-link">
-                      <span className="popover-bullet">●</span>
-                      <span className="popover-text">{ev.title}</span>
-                      <span className="popover-meta">{ev.source_count || 1} sources</span>
+
+              <div className="dossier-card-content">
+                <div className="dossier-card-tags">
+                  <span className="dossier-tag-cat">{(selectedEvent.category || 'World').toUpperCase()}</span>
+                  <span className="dossier-tag-loc">
+                    📍 {selectedEvent.location_name || selectedEvent.country_code || 'Geographic Signal'}
+                  </span>
+                  <span className="dossier-tag-time">
+                    {formatTimeAgo(selectedEvent.last_updated_at || selectedEvent.created_at)}
+                  </span>
+                </div>
+
+                <h4 className="dossier-card-title">
+                  <Link to={`/event/${selectedEvent.id}`}>{selectedEvent.title}</Link>
+                </h4>
+
+                <p className="dossier-card-summary">
+                  {selectedEvent.summary
+                    ? selectedEvent.summary.slice(0, 160) + (selectedEvent.summary.length > 160 ? '...' : '')
+                    : 'Living intelligence dossier tracking independent verified reporting.'}
+                </p>
+
+                <div className="dossier-card-actions">
+                  <span className="dossier-sources-count">
+                    {selectedEvent.source_count || 1} independent source(s) reporting
+                  </span>
+                  <div className="dossier-action-buttons">
+                    <Link to={`/event/${selectedEvent.id}`} className="btn-dossier-open">
+                      Open Event Dossier &rarr;
                     </Link>
-                  </li>
-                ))}
-              </ul>
+                    <button
+                      type="button"
+                      className="btn-dossier-close"
+                      onClick={() => setSelectedEvent(null)}
+                      aria-label="Dismiss inspector"
+                    >
+                      Close ✕
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </div>
       ) : (
-        /* Regional Breakdown List View */
+        /* 3. Regional Breakdown List View */
         <div className="global-activity-list-container">
           <table className="global-activity-table">
             <thead>
               <tr>
-                <th>REGION</th>
-                <th>EVENTS</th>
-                <th>PRIMARY SIGNAL</th>
+                <th>LOCATION</th>
+                <th>COORDINATES</th>
+                <th>CATEGORY</th>
+                <th>DOSSIER HEADLINE</th>
+                <th>SOURCES</th>
                 <th>ACTION</th>
               </tr>
             </thead>
             <tbody>
-              {regionalData.map((reg) => (
-                <tr key={reg.id} className={reg.count > 0 ? 'active-row' : 'empty-row'}>
+              {geocodedEvents.slice(0, 12).map((ev) => (
+                <tr key={ev.id} className="active-row">
                   <td className="region-name-cell">
-                    <span className={`status-indicator ${reg.count > 0 ? 'active' : 'idle'}`} />
-                    {reg.name}
+                    <span className="status-indicator active" />
+                    <strong>{ev.location_name || ev.country_code || 'Global Signal'}</strong>
                   </td>
-                  <td className="region-count-cell">
-                    <strong>{reg.count}</strong>
-                  </td>
-                  <td className="region-signal-cell">
-                    {reg.count > 0 ? (
-                      <span className="region-signal-title">
-                        {reg.events[0]?.title}
-                      </span>
-                    ) : (
-                      <span className="region-signal-none">No active dossiers</span>
-                    )}
+                  <td style={{ fontSize: '0.75rem', fontFamily: 'monospace', color: 'var(--color-ink-muted)' }}>
+                    {Number(ev.lat).toFixed(2)}°, {Number(ev.lng).toFixed(2)}°
                   </td>
                   <td>
-                    {reg.count > 0 && reg.events[0] && (
-                      <Link to={`/event/${reg.events[0].id}`} className="btn-table-link">
-                        View Dossier &rarr;
-                      </Link>
-                    )}
+                    <span className="brief-cat">{(ev.category || 'General').toUpperCase()}</span>
+                  </td>
+                  <td className="region-signal-cell">
+                    <Link to={`/event/${ev.id}`} className="region-signal-title">
+                      {ev.title}
+                    </Link>
+                  </td>
+                  <td>
+                    <strong>{ev.source_count || 1}</strong>
+                  </td>
+                  <td>
+                    <Link to={`/event/${ev.id}`} className="btn-table-link">
+                      View Dossier &rarr;
+                    </Link>
                   </td>
                 </tr>
               ))}

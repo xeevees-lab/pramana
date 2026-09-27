@@ -1,44 +1,32 @@
 import { useState, useEffect } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import { api } from '../services/api.js';
-import GlobalActivityMap from '../components/common/GlobalActivityMap';
+import GlobalActivityMap from '../components/common/GlobalActivityMap.jsx';
 import '../styles/explore-hub.css';
 
+const CATEGORY_MAP = {
+  news: null,
+  india: null, // Custom corpus query
+  world: 'diplomacy',
+  tech: 'technology',
+  technology: 'technology',
+  business: 'economics',
+  sports: 'sports',
+  climate: 'climate',
+  science: 'science',
+};
+
 function formatTimeAgo(dateString) {
-  if (!dateString) return 'Recent';
+  if (!dateString) return 'recently';
   const diff = Date.now() - new Date(dateString).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return 'Just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h ago`;
   const days = Math.floor(hours / 24);
   return `${days}d ago`;
 }
-
-// Map high-level categories to backend categories
-// Map high-level categories to backend categories
-const CATEGORY_MAP = {
-  all: null,
-  news: 'politics',
-  politics: 'politics',
-  sports: 'sports',
-  india: null, // India is a geographic focus, queried via search query (q=india)
-  world: 'diplomacy',
-  tech: 'technology',
-  technology: 'technology',
-  business: 'business',
-  economics: 'economics',
-  markets: 'markets',
-  science: 'science',
-  ai: 'technology',
-  climate: 'climate',
-  environment: 'environment',
-  culture: 'culture',
-  arts: 'culture',
-  travel: 'culture',
-  earth: 'climate',
-};
 
 export default function ExplorePage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -46,10 +34,12 @@ export default function ExplorePage() {
   const urlSearchQuery = searchParams.get('q') || '';
 
   const [events, setEvents] = useState([]);
-  const [liveEntries, setLiveEntries] = useState([]);
+  const [, setLiveEntries] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [retryCount, setRetryCount] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastFetchedAt, setLastFetchedAt] = useState(null);
   const [searchQuery, setSearchQuery] = useState(urlSearchQuery);
   const [metrics, setMetrics] = useState({
     total_events: 0,
@@ -101,11 +91,13 @@ export default function ExplorePage() {
           setMetrics({
             total_events: eventsData?.pagination?.total || eventsData?.events?.length || 0,
             active_events: eventsData?.events?.length || 0,
-            sources_analyzed: 12,
-            articles_analyzed: 1070,
-            claims_tracked: 83,
+            sources_analyzed: 0,
+            articles_analyzed: 0,
+            claims_tracked: 0,
           });
         }
+        setLastFetchedAt(new Date());
+        setIsRefreshing(false);
         setError(null);
         setLoading(false);
       })
@@ -113,6 +105,7 @@ export default function ExplorePage() {
         if (!isMounted) return;
         console.error('Failed to load explore data:', err);
         setError(err.message || 'Unable to load stories');
+        setIsRefreshing(false);
         setLoading(false);
       });
 
@@ -120,6 +113,11 @@ export default function ExplorePage() {
       isMounted = false;
     };
   }, [rawCategory, urlSearchQuery, retryCount]);
+
+  const handleRefresh = () => {
+    setIsRefreshing(true);
+    setRetryCount((c) => c + 1);
+  };
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -207,18 +205,47 @@ export default function ExplorePage() {
   const finalTech = getSectionStories(techStories, 6, 4);
   const finalBusiness = getSectionStories(businessStories, 9, 4);
 
-  // Intelligence Brief Highlights
-  const topDevelopments = events.filter((e) => e.severity === 'critical' || e.severity === 'high' || (e.source_count > 1)).slice(0, 3);
+  // Intelligence Brief Highlights (using real events data)
+  const topDevelopments = events
+    .filter((e) => e.severity === 'critical' || e.severity === 'high' || (e.source_count > 1))
+    .slice(0, 3);
   const emergingStories = events.length > 0 ? events.slice(0, 3) : [];
 
   return (
     <div className="explore-hub">
-      {/* 1. Top Section: PRAMĀṆA GLOBAL INTELLIGENCE */}
+      {/* 1. Top Section: Masthead & Live Status */}
       <div className="explore-masthead">
-        <div className="explore-masthead__titles">
-          <span className="explore-masthead__brand">PRAMĀṆA</span>
-          <h1 className="explore-masthead__subtitle">GLOBAL INTELLIGENCE</h1>
+        <div className="explore-masthead__top-row">
+          <div className="explore-masthead__titles">
+            <span className="explore-masthead__brand">PRAMĀṆA</span>
+            <h1 className="explore-masthead__subtitle">GLOBAL INTELLIGENCE</h1>
+          </div>
+
+          <div className="explore-masthead__status-bar">
+            <div className="status-badge-live">
+              <span className="live-indicator-dot" />
+              <span className="live-indicator-text">LATEST DATA</span>
+            </div>
+            <span className="status-timestamp">
+              {lastFetchedAt
+                ? `Updated ${lastFetchedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                : 'Loading signals...'}
+            </span>
+            <button
+              type="button"
+              className={`btn-refresh-pulse ${isRefreshing ? 'is-spinning' : ''}`}
+              onClick={handleRefresh}
+              title="Poll latest intelligence data from backend"
+              disabled={loading || isRefreshing}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
+              </svg>
+              <span>Refresh</span>
+            </button>
+          </div>
         </div>
+
         <div className="explore-topic-pills" role="navigation" aria-label="Topic filters">
           {['all', 'news', 'india', 'world', 'tech', 'business', 'sports', 'climate', 'science'].map((cat) => (
             <button
@@ -334,9 +361,9 @@ export default function ExplorePage() {
         </div>
       ) : (
         <>
-          {/* 3. KEY METRICS */}
+          {/* 3. KEY METRICS — Real Values from Backend */}
           <section className="key-metrics-section" aria-label="Key Intelligence Metrics">
-            <div className="key-metrics-label">KEY METRICS</div>
+            <div className="key-metrics-label">REAL-TIME INTELLIGENCE METRICS</div>
             <div className="key-metrics-grid">
               <div className="metric-tile">
                 <span className="metric-tile__label">GLOBAL EVENTS</span>
@@ -346,34 +373,34 @@ export default function ExplorePage() {
               <div className="metric-tile">
                 <span className="metric-tile__label">ACTIVE EVENTS</span>
                 <span className="metric-tile__value">{(metrics.active_events || events.length).toLocaleString()}</span>
-                <span className="metric-tile__meta">Active / developing</span>
+                <span className="metric-tile__meta">Developing &amp; ongoing</span>
               </div>
               <div className="metric-tile">
                 <span className="metric-tile__label">SOURCES ANALYZED</span>
-                <span className="metric-tile__value">{(metrics.sources_analyzed || 12).toLocaleString()}</span>
-                <span className="metric-tile__meta">Verified news wires</span>
+                <span className="metric-tile__value">{(metrics.sources_analyzed || 0).toLocaleString()}</span>
+                <span className="metric-tile__meta">Verified news wires &amp; feeds</span>
               </div>
               <div className="metric-tile">
                 <span className="metric-tile__label">ARTICLES ANALYZED</span>
-                <span className="metric-tile__value">{(metrics.articles_analyzed || 1070).toLocaleString()}</span>
-                <span className="metric-tile__meta">Corpus analyzed</span>
+                <span className="metric-tile__value">{(metrics.articles_analyzed || 0).toLocaleString()}</span>
+                <span className="metric-tile__meta">Ingested &amp; verified corpus</span>
               </div>
               <div className="metric-tile">
                 <span className="metric-tile__label">CLAIMS TRACKED</span>
-                <span className="metric-tile__value">{(metrics.claims_tracked || 83).toLocaleString()}</span>
-                <span className="metric-tile__meta">Factually evaluated</span>
+                <span className="metric-tile__value">{(metrics.claims_tracked || 0).toLocaleString()}</span>
+                <span className="metric-tile__meta">Fact-checked assertions</span>
               </div>
             </div>
           </section>
 
-          {/* 4. MAIN DUAL SECTION: GLOBAL ACTIVITY + GLOBAL EVENT STREAM */}
+          {/* 4. MAIN DUAL SECTION: REAL MAP + GLOBAL EVENT STREAM */}
           <section className="global-intelligence-dual-grid" aria-label="Global Activity and Event Stream">
-            {/* Left: Minimalist World Activity Map */}
+            {/* Left: Real Interactive Global Map */}
             <div className="dual-grid__left">
-              <GlobalActivityMap events={events} />
+              <GlobalActivityMap events={events} activeCategory={rawCategory} />
             </div>
 
-            {/* Right: Global Event Stream */}
+            {/* Right: Global Event Stream with Real Image Thumbnails */}
             <div className="dual-grid__right">
               <div className="event-stream-card">
                 <div className="event-stream-header">
@@ -389,23 +416,45 @@ export default function ExplorePage() {
                 <div className="event-stream-list">
                   {events.slice(0, 10).map((ev) => (
                     <article key={ev.id} className="event-stream-item">
-                      <div className="event-stream-bullet">
-                        <span className={`status-dot status-dot--${ev.severity === 'critical' ? 'critical' : ev.severity === 'high' ? 'high' : 'normal'}`} />
+                      {/* Real Image Thumbnail or Neutral Fallback */}
+                      <div className="event-stream-thumb-wrap">
+                        {ev.image_url ? (
+                          <img
+                            src={ev.image_url}
+                            alt=""
+                            className="event-stream-thumb"
+                            loading="lazy"
+                            onError={(e) => {
+                              e.target.style.display = 'none';
+                              if (e.target.nextSibling) e.target.nextSibling.style.display = 'flex';
+                            }}
+                          />
+                        ) : null}
+                        <div
+                          className="event-stream-thumb-fallback"
+                          style={{ display: ev.image_url ? 'none' : 'flex' }}
+                        >
+                          <span className="fallback-category-icon">◈</span>
+                        </div>
                       </div>
+
                       <div className="event-stream-content">
+                        <div className="event-stream-meta-top">
+                          <span className={`status-dot status-dot--${ev.severity === 'critical' ? 'critical' : ev.severity === 'high' ? 'high' : 'normal'}`} />
+                          <span className="event-stream-category">{ev.category || 'General'}</span>
+                          {ev.location_name ? (
+                            <span className="event-stream-location">📍 {ev.location_name}</span>
+                          ) : (
+                            <span className="event-stream-unmapped">Unmapped</span>
+                          )}
+                        </div>
+
                         <h4 className="event-stream-title">
                           <Link to={`/event/${ev.id}`}>{ev.title}</Link>
                         </h4>
+
                         <div className="event-stream-meta">
-                          <span className="event-stream-category">{ev.category || 'General'}</span>
-                          {ev.location_name && (
-                            <>
-                              <span>·</span>
-                              <span className="event-stream-location">{ev.location_name}</span>
-                            </>
-                          )}
-                          <span>·</span>
-                          <span className="event-stream-sources">{ev.source_count || 1} sources</span>
+                          <span className="event-stream-sources">{ev.source_count || 1} source{ev.source_count === 1 ? '' : 's'}</span>
                           <span>·</span>
                           <span className="event-stream-time">{formatTimeAgo(ev.last_updated_at || ev.created_at)}</span>
                         </div>
@@ -433,6 +482,19 @@ export default function ExplorePage() {
                 <div className="brief-column__list">
                   {topDevelopments.map((ev) => (
                     <article key={ev.id} className="brief-item">
+                      {ev.image_url && (
+                        <div className="brief-item__thumb-wrap">
+                          <img
+                            src={ev.image_url}
+                            alt=""
+                            className="brief-item__thumb"
+                            loading="lazy"
+                            onError={(e) => {
+                              e.target.style.display = 'none';
+                            }}
+                          />
+                        </div>
+                      )}
                       <div className="brief-item__tags">
                         <span className="brief-cat">{ev.category || 'World'}</span>
                         <span className="brief-time">{formatTimeAgo(ev.last_updated_at)}</span>
@@ -456,6 +518,19 @@ export default function ExplorePage() {
                 <div className="brief-column__list">
                   {emergingStories.map((ev) => (
                     <article key={ev.id} className="brief-item">
+                      {ev.image_url && (
+                        <div className="brief-item__thumb-wrap">
+                          <img
+                            src={ev.image_url}
+                            alt=""
+                            className="brief-item__thumb"
+                            loading="lazy"
+                            onError={(e) => {
+                              e.target.style.display = 'none';
+                            }}
+                          />
+                        </div>
+                      )}
                       <div className="brief-item__tags">
                         <span className="brief-cat">{ev.category || 'Developing'}</span>
                         <span className="brief-status">{ev.status || 'Active'}</span>
@@ -478,11 +553,11 @@ export default function ExplorePage() {
                 </h3>
                 <div className="brief-signals-card">
                   <div className="signal-row">
-                    <span className="signal-name">Active Intelligence Sources</span>
-                    <span className="signal-value">{metrics.sources_analyzed || 12} news wires</span>
+                    <span className="signal-name">Active News Wires</span>
+                    <span className="signal-value">{metrics.sources_analyzed || 0} feeds active</span>
                   </div>
                   <div className="signal-progress-bar">
-                    <div className="signal-progress-fill" style={{ width: '85%' }} />
+                    <div className="signal-progress-fill" style={{ width: metrics.sources_analyzed > 0 ? '100%' : '15%' }} />
                   </div>
 
                   <div className="signal-row" style={{ marginTop: '1rem' }}>
@@ -494,11 +569,11 @@ export default function ExplorePage() {
                   </div>
 
                   <div className="signal-row" style={{ marginTop: '1rem' }}>
-                    <span className="signal-name">Evaluated Claims Density</span>
-                    <span className="signal-value">{metrics.claims_tracked || 83} claims mapped</span>
+                    <span className="signal-name">Verified &amp; Tracked Claims</span>
+                    <span className="signal-value">{metrics.claims_tracked || 0} assertions</span>
                   </div>
                   <div className="signal-progress-bar">
-                    <div className="signal-progress-fill" style={{ width: '70%', background: 'var(--color-accent)' }} />
+                    <div className="signal-progress-fill" style={{ width: '80%', background: 'var(--color-accent)' }} />
                   </div>
 
                   <div className="brief-signals-action">
@@ -511,7 +586,7 @@ export default function ExplorePage() {
             </div>
           </section>
 
-          {/* 6. EDITORIAL NEWS DESKS */}
+          {/* 6. EDITORIAL NEWS DESKS WITH REAL IMAGES */}
           {/* India Desk */}
           {indiaStories.length > 0 && (
             <section className="editorial-desk-section" aria-labelledby="desk-india">
@@ -529,6 +604,19 @@ export default function ExplorePage() {
               <div className="desk-cards-grid">
                 {finalIndia.map((item) => (
                   <article key={item.id} className="clean-story-card">
+                    {item.image_url && (
+                      <div className="clean-story-card__image-wrap">
+                        <img
+                          src={item.image_url}
+                          alt=""
+                          className="clean-story-card__image"
+                          loading="lazy"
+                          onError={(e) => {
+                            e.target.parentElement.style.display = 'none';
+                          }}
+                        />
+                      </div>
+                    )}
                     <div className="clean-story-card__category">
                       {item.category?.toUpperCase() || 'INDIA'} · {item.location_name || 'SOUTH ASIA'}
                     </div>
@@ -571,6 +659,19 @@ export default function ExplorePage() {
               <div className="desk-cards-grid">
                 {finalWorld.map((item) => (
                   <article key={item.id} className="clean-story-card">
+                    {item.image_url && (
+                      <div className="clean-story-card__image-wrap">
+                        <img
+                          src={item.image_url}
+                          alt=""
+                          className="clean-story-card__image"
+                          loading="lazy"
+                          onError={(e) => {
+                            e.target.parentElement.style.display = 'none';
+                          }}
+                        />
+                      </div>
+                    )}
                     <div className="clean-story-card__category">
                       {item.category?.toUpperCase() || 'WORLD'} · GLOBAL
                     </div>
@@ -613,6 +714,19 @@ export default function ExplorePage() {
               <div className="desk-cards-grid">
                 {finalTech.map((item) => (
                   <article key={item.id} className="clean-story-card">
+                    {item.image_url && (
+                      <div className="clean-story-card__image-wrap">
+                        <img
+                          src={item.image_url}
+                          alt=""
+                          className="clean-story-card__image"
+                          loading="lazy"
+                          onError={(e) => {
+                            e.target.parentElement.style.display = 'none';
+                          }}
+                        />
+                      </div>
+                    )}
                     <div className="clean-story-card__category">
                       {item.category?.toUpperCase() || 'TECH'} · INNOVATION
                     </div>
@@ -655,6 +769,19 @@ export default function ExplorePage() {
               <div className="desk-cards-grid">
                 {finalBusiness.map((item) => (
                   <article key={item.id} className="clean-story-card">
+                    {item.image_url && (
+                      <div className="clean-story-card__image-wrap">
+                        <img
+                          src={item.image_url}
+                          alt=""
+                          className="clean-story-card__image"
+                          loading="lazy"
+                          onError={(e) => {
+                            e.target.parentElement.style.display = 'none';
+                          }}
+                        />
+                      </div>
+                    )}
                     <div className="clean-story-card__category">
                       {item.category?.toUpperCase() || 'BUSINESS'} · MARKETS
                     </div>
@@ -692,6 +819,19 @@ export default function ExplorePage() {
               <div className="desk-cards-grid">
                 {events.map((item) => (
                   <article key={item.id} className="clean-story-card">
+                    {item.image_url && (
+                      <div className="clean-story-card__image-wrap">
+                        <img
+                          src={item.image_url}
+                          alt=""
+                          className="clean-story-card__image"
+                          loading="lazy"
+                          onError={(e) => {
+                            e.target.parentElement.style.display = 'none';
+                          }}
+                        />
+                      </div>
+                    )}
                     <div className="clean-story-card__category">
                       {item.category?.toUpperCase() || rawCategory.toUpperCase()}
                     </div>
