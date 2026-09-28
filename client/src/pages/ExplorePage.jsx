@@ -41,6 +41,9 @@ export default function ExplorePage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastFetchedAt, setLastFetchedAt] = useState(null);
   const [searchQuery, setSearchQuery] = useState(urlSearchQuery);
+  const [connectionStatus, setConnectionStatus] = useState(
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'OFFLINE' : 'LATEST DATA'
+  );
   const [metrics, setMetrics] = useState({
     total_events: 0,
     active_events: 0,
@@ -48,6 +51,93 @@ export default function ExplorePage() {
     articles_analyzed: 0,
     claims_tracked: 0,
   });
+
+  // Real-time Push Channel via SSE with fallback to polling and visibility awareness
+  useEffect(() => {
+    let eventSource = null;
+    let pollTimer = null;
+    let isSubscribed = true;
+
+    const handleOnline = () => setConnectionStatus('LATEST DATA');
+    const handleOffline = () => setConnectionStatus('OFFLINE');
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        setConnectionStatus((prev) => (prev === 'OFFLINE' ? 'OFFLINE' : 'PAUSED'));
+      } else {
+        setConnectionStatus((prev) => (prev === 'OFFLINE' ? 'OFFLINE' : 'LATEST DATA'));
+        setIsRefreshing(true);
+        setRetryCount((c) => c + 1);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    try {
+      const streamUrl = '/api/events/stream';
+      eventSource = new EventSource(streamUrl);
+
+      eventSource.onopen = () => {
+        if (isSubscribed && !document.hidden && navigator.onLine) {
+          setConnectionStatus('LIVE');
+        }
+      };
+
+      eventSource.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload?.eventType === 'new_event' && payload?.data) {
+            setEvents((prev) => {
+              const exists = prev.some((e) => e.id === payload.data.id);
+              if (exists) return prev;
+              return [payload.data, ...prev];
+            });
+            setLastFetchedAt(new Date());
+          } else if (payload?.eventType === 'event_updated' && payload?.data) {
+            setEvents((prev) =>
+              prev.map((e) => (e.id === payload.data.id ? { ...e, ...payload.data } : e))
+            );
+            setLastFetchedAt(new Date());
+          }
+        } catch (e) {
+          // ignore non-json ping comments
+        }
+      };
+
+      eventSource.onerror = () => {
+        if (isSubscribed) {
+          setConnectionStatus(navigator.onLine ? 'LATEST DATA' : 'OFFLINE');
+        }
+      };
+    } catch (sseErr) {
+      setConnectionStatus(navigator.onLine ? 'LATEST DATA' : 'OFFLINE');
+    }
+
+    pollTimer = setInterval(() => {
+      if (!document.hidden && navigator.onLine) {
+        if (lastFetchedAt && Date.now() - new Date(lastFetchedAt).getTime() > 10 * 60 * 1000) {
+          setConnectionStatus('STALE');
+        }
+        api.get('/events/stats')
+          .then((res) => {
+            if (res?.stats && isSubscribed) {
+              setMetrics(res.stats);
+            }
+          })
+          .catch(() => {});
+      }
+    }, 60000);
+
+    return () => {
+      isSubscribed = false;
+      if (eventSource) eventSource.close();
+      if (pollTimer) clearInterval(pollTimer);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   // Sync searchQuery when URL query changes
   useEffect(() => {
@@ -222,9 +312,9 @@ export default function ExplorePage() {
           </div>
 
           <div className="explore-masthead__status-bar">
-            <div className="status-badge-live">
-              <span className="live-indicator-dot" />
-              <span className="live-indicator-text">LATEST DATA</span>
+            <div className={`status-badge-live status-badge--${connectionStatus.toLowerCase().replace(/\s+/g, '-')}`}>
+              <span className={`live-indicator-dot ${connectionStatus === 'LIVE' ? 'live-indicator-dot--pulse' : ''}`} />
+              <span className="live-indicator-text">{connectionStatus}</span>
             </div>
             <span className="status-timestamp">
               {lastFetchedAt

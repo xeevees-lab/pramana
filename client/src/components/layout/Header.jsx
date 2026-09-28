@@ -194,6 +194,16 @@ export default function Header() {
               )}
             </div>
 
+            {/* Fact Check Shortcut Button */}
+            <Link
+              to="/fact-check"
+              className="app-header__ask-shortcut"
+              style={{ background: 'transparent', border: '1px solid var(--color-border-light, #e2e8f0)', color: 'var(--color-ink-primary, #0f172a)' }}
+              title="Open Claim Verification Terminal"
+            >
+              <span>Fact Check</span>
+            </Link>
+
             {/* Ask / Research Shortcut Button */}
             <Link
               to="/ask"

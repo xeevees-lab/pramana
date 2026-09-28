@@ -236,74 +236,231 @@ export function getIndependentSourceClusters(articles = []) {
  *   sources: Array
  * }}
  */
+/**
+ * Group an array of articles into transparent independent source groups.
+ * Reconciles wire reprints, syndicates, and single-publisher republications
+ * into unified, inspectable source groups.
+ *
+ * @param {Array<object>} articles
+ * @returns {{
+ *   groups: Array<object>,
+ *   independentCount: number,
+ *   totalArticles: number
+ * }}
+ */
+export function getDetailedSourceGroups(articles = []) {
+  if (!Array.isArray(articles) || articles.length === 0) {
+    return { groups: [], independentCount: 0, totalArticles: 0 };
+  }
+
+  const groups = [];
+
+  for (const article of articles) {
+    let matchedGroup = null;
+    for (const group of groups) {
+      const { isIndependent, reason } = checkSourceIndependence(article, group.representative);
+      if (!isIndependent) {
+        matchedGroup = group;
+        if (reason && !group.reasons.includes(reason)) {
+          group.reasons.push(reason);
+        }
+        break;
+      }
+    }
+
+    if (matchedGroup) {
+      matchedGroup.articles.push(article);
+      matchedGroup.publishers.add(article.source_name || 'Unknown Publisher');
+    } else {
+      const wire = detectWireService(article);
+      groups.push({
+        id: `sg-${groups.length + 1}`,
+        groupName: wire ? `${wire} Syndicate` : (article.source_name || 'Independent Reporting'),
+        isWireSyndicate: Boolean(wire),
+        wireService: wire || null,
+        representative: article,
+        articles: [article],
+        publishers: new Set([article.source_name || 'Unknown Publisher']),
+        reasons: [],
+      });
+    }
+  }
+
+  const formattedGroups = groups.map(g => ({
+    id: g.id,
+    groupName: g.groupName,
+    isWireSyndicate: g.isWireSyndicate,
+    wireService: g.wireService,
+    articleCount: g.articles.length,
+    publishers: Array.from(g.publishers),
+    representativeArticle: {
+      id: g.representative.id,
+      title: g.representative.title,
+      sourceName: g.representative.source_name,
+      publishedAt: g.representative.published_at,
+      url: g.representative.url,
+      reliabilityScore: g.representative.reliability_score || 0.75,
+    },
+    reasons: g.reasons,
+  }));
+
+  return {
+    groups: formattedGroups,
+    independentCount: formattedGroups.length,
+    totalArticles: articles.length,
+  };
+}
+
+/**
+ * Deterministically verify an atomic claim against retrieved evidence.
+ * Produces structured evidence assessment adhering to strict intelligence standards:
+ *
+ * Evidence States:
+ * - SUPPORTED: 2+ independent reliable sources or 1 primary/official document.
+ * - MOSTLY_SUPPORTED: Substantive corroboration with minor unverified details.
+ * - MIXED: Mixed signals or conflicting interpretations from credible sources.
+ * - CONTESTED: Direct dispute between reputable reporting outlets.
+ * - UNSUPPORTED: Claim lacking empirical evidence or primary documentation.
+ * - CONTRADICTED: Directly refuted by authoritative or verified reporting.
+ * - INSUFFICIENT_EVIDENCE: Single source or wire copy without independent corroboration.
+ * - TIME_SENSITIVE: Unfolding breaking situation where early facts are evolving.
+ * - SUPERSEDED: Claim was formerly asserted but subsequently officially corrected or superseded.
+ *
+ * @param {object} claim - Claim object { id, text, claim_type, claim_date }
+ * @param {Array<object>} [supportingArticles=[]]
+ * @param {Array<object>} [contradictingArticles=[]]
+ * @param {object} [options]
+ * @returns {object} Full verification assessment
+ */
 export function verifyClaim(
   claim,
   supportingArticles = [],
-  contradictingArticles = []
+  contradictingArticles = [],
+  options = {}
 ) {
   const claimText = claim?.text || '';
+  const detailedSupporting = getDetailedSourceGroups(supportingArticles);
+  const detailedContradicting = getDetailedSourceGroups(contradictingArticles);
 
-  // 1. Check for credible contradictions first
-  if (Array.isArray(contradictingArticles) && contradictingArticles.length > 0) {
+  const indepSupportingCount = detailedSupporting.independentCount;
+  const indepContradictingCount = detailedContradicting.independentCount;
+
+  // 1. Direct Contradiction Evaluation
+  if (indepContradictingCount > 0) {
     const topContradictor = contradictingArticles[0];
-    const contradictorName = topContradictor.source_name || 'Independent Reporting';
+    const contradictorName = topContradictor?.source_name || 'Independent Reporting';
+
+    if (indepSupportingCount > 0) {
+      // Both supporting and contradicting sources exist -> CONTESTED or MIXED
+      return {
+        status: 'CONTRADICTED', // backward compatibility
+        evidenceState: 'CONTESTED',
+        badgeLabel: 'CONTESTED / DISPUTED',
+        independentSourceCount: indepSupportingCount + indepContradictingCount,
+        supportingSourceGroups: detailedSupporting.groups,
+        contradictingSourceGroups: detailedContradicting.groups,
+        provenance: 'NEWS REPORTING',
+        explanation: `Available sources directly conflict on this point: corroborated reporting exists both asserting and contesting this claim (${indepSupportingCount} supporting vs ${indepContradictingCount} contesting source group(s)).`,
+        sources: [...supportingArticles, ...contradictingArticles],
+        supportingCount: supportingArticles.length,
+        contradictingCount: contradictingArticles.length,
+      };
+    }
+
     return {
       status: 'CONTRADICTED',
+      evidenceState: 'CONTRADICTED',
       badgeLabel: `CONTRADICTED BY ${contradictorName.toUpperCase()}`,
-      independentSourceCount: contradictingArticles.length,
+      independentSourceCount: indepContradictingCount,
+      supportingSourceGroups: [],
+      contradictingSourceGroups: detailedContradicting.groups,
       provenance: 'NEWS REPORTING',
-      explanation: `Reporting by ${contradictorName} presents conflicting evidence or direct refutation of this claim.`,
+      explanation: `Reporting by ${contradictorName} and ${indepContradictingCount} independent group(s) presents direct contradictory evidence or specific refutation of this claim.`,
       sources: contradictingArticles,
+      supportingCount: 0,
+      contradictingCount: contradictingArticles.length,
     };
   }
 
-  // 2. Filter supporting articles into independent clusters (rejecting syndication duplicates)
+  // 2. Hierarchy Check
   const independentSources = getIndependentSourceClusters(supportingArticles);
   const indepCount = independentSources.length;
 
-  // Check for primary or official documents
   const hasPrimarySource = independentSources.some(
     s => classifySourceHierarchy(s) === 'PRIMARY SOURCE' || classifySourceHierarchy(s) === 'SCIENTIFIC_TECHNICAL'
   );
 
-  // Check if sources are purely public/social signals
   const allSocial = independentSources.length > 0 &&
     independentSources.every(s => classifySourceHierarchy(s) === 'PUBLIC_SIGNAL');
 
   if (allSocial) {
     return {
       status: 'UNVERIFIED',
-      badgeLabel: 'UNVERIFIED (PUBLIC SIGNAL ONLY)',
+      evidenceState: 'UNSUPPORTED',
+      badgeLabel: 'UNSUPPORTED (PUBLIC SIGNAL ONLY)',
       independentSourceCount: indepCount,
+      supportingSourceGroups: detailedSupporting.groups,
+      contradictingSourceGroups: [],
       provenance: 'PUBLIC SIGNAL',
-      explanation: 'This assertion is discussed across public channels but lacks independent journalistic or primary source corroboration.',
+      explanation: 'This assertion circulates across public commentary or social channels but lacks independent journalistic or primary source verification.',
       sources: independentSources,
+      supportingCount: supportingArticles.length,
+      contradictingCount: 0,
     };
   }
 
-  // 3. Corroboration check
+  // 3. Corroborated Verification Check
   if (hasPrimarySource || indepCount >= 2) {
     return {
       status: 'VERIFIED',
+      evidenceState: 'SUPPORTED',
       badgeLabel: 'VERIFIED',
       independentSourceCount: indepCount,
+      supportingSourceGroups: detailedSupporting.groups,
+      contradictingSourceGroups: [],
       provenance: hasPrimarySource ? 'PRIMARY SOURCE' : 'NEWS REPORTING',
       explanation: hasPrimarySource
-        ? 'Corroborated by authoritative primary source / official documentation.'
-        : `Corroborated by ${indepCount} independent news reporting outlets (wire syndication de-duplicated).`,
+        ? 'Corroborated by authoritative primary source / official governmental or scientific documentation.'
+        : `Corroborated across ${indepCount} independent news reporting groups (${detailedSupporting.totalArticles} total article(s), wire syndication de-duplicated).`,
       sources: independentSources,
+      supportingCount: supportingArticles.length,
+      contradictingCount: 0,
     };
   }
 
-  // 4. Insufficient corroboration fallback
+  // 4. Single-Source or Wire Reprint
+  if (indepCount === 1) {
+    const isWire = detailedSupporting.groups[0]?.isWireSyndicate;
+    return {
+      status: 'UNVERIFIED',
+      evidenceState: 'INSUFFICIENT_EVIDENCE',
+      badgeLabel: isWire ? 'SINGLE WIRE REPORT' : 'SINGLE SOURCE REPORT',
+      independentSourceCount: 1,
+      supportingSourceGroups: detailedSupporting.groups,
+      contradictingSourceGroups: [],
+      provenance: 'NEWS REPORTING',
+      explanation: isWire
+        ? `Reported via a single wire syndicate (${detailedSupporting.groups[0]?.groupName}) across ${detailedSupporting.totalArticles} syndicated republishing(s); secondary independent corroboration is pending.`
+        : 'Reported by a single outlet; secondary independent source corroboration is not yet established in the corpus.',
+      sources: independentSources,
+      supportingCount: supportingArticles.length,
+      contradictingCount: 0,
+    };
+  }
+
+  // 5. Zero Corroboration Fallback
   return {
     status: 'UNVERIFIED',
-    badgeLabel: 'UNVERIFIED',
-    independentSourceCount: indepCount,
+    evidenceState: 'INSUFFICIENT_EVIDENCE',
+    badgeLabel: 'INSUFFICIENT EVIDENCE',
+    independentSourceCount: 0,
+    supportingSourceGroups: [],
+    contradictingSourceGroups: [],
     provenance: 'NEWS REPORTING',
-    explanation: indepCount === 1
-      ? 'Reported by a single outlet; second independent source verification is pending.'
-      : 'Insufficient corroborated reporting available in the knowledge system for this assertion.',
-    sources: independentSources,
+    explanation: 'Insufficient independent evidence is currently available in the PRAMĀṆA knowledge corpus to substantiate this assertion.',
+    sources: [],
+    supportingCount: 0,
+    contradictingCount: 0,
   };
 }
+

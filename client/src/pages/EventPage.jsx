@@ -222,6 +222,22 @@ export default function EventPage() {
               Sources Reporting ({mediaCoverage.length})
             </h2>
           </div>
+
+          {data.sourceGroups && data.sourceGroups.length > 0 && (
+            <div style={{ marginBottom: '1.25rem', padding: '0.875rem', background: 'var(--color-surface-secondary, #f8fafc)', border: '1px solid var(--color-border, #e2e8f0)', borderRadius: '6px' }}>
+              <div style={{ fontSize: '0.8125rem', fontWeight: 600, color: 'var(--color-ink-primary, #0f172a)', marginBottom: '0.375rem' }}>
+                De-duplicated Source Intelligence: {data.independentSourceCount} Independent Source Group(s) across {articles.length} dispatches
+              </div>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                {data.sourceGroups.map(sg => (
+                  <span key={sg.id} style={{ fontSize: '0.75rem', background: '#ffffff', border: '1px solid var(--color-border, #e2e8f0)', padding: '2px 8px', borderRadius: '4px' }}>
+                    {sg.groupName} {sg.isWireSyndicate ? `(${sg.articleCount} reprints)` : ''}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="event-report__sources-grid">
             {mediaCoverage.map((art) => (
               <div key={art.id} className="event-report__source-card">

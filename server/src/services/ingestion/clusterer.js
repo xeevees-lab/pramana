@@ -1,6 +1,7 @@
 import { query } from '../../db/pool.js';
 import { classifyTextTaxonomy } from '../intelligence/eventTaxonomy.js';
 import { resolveGeography } from '../intelligence/geography.js';
+import { eventBroadcaster } from '../intelligence/eventBroadcaster.js';
 
 /**
  * Infer news category from title and content keywords.
@@ -223,6 +224,27 @@ export async function clusterArticle(article) {
     ]
   );
 
+  // Broadcast real-time SSE notification
+  try {
+    eventBroadcaster.broadcast('new_event', {
+      id: event.id,
+      title: event.title,
+      summary: event.summary,
+      category: event.category,
+      severity: event.severity,
+      status: event.status,
+      location_name: event.location_name,
+      country_code: event.country_code,
+      lat: event.lat,
+      lng: event.lng,
+      image_url: event.image_url,
+      first_reported_at: event.first_reported_at,
+      last_updated_at: event.last_updated_at,
+    });
+  } catch (bcErr) {
+    // Non-blocking
+  }
+
   return { eventId: event.id, isNew: true };
 }
 
@@ -240,7 +262,7 @@ async function linkArticleToEvent(eventId, articleId, relevanceScore = 1.0, inco
   );
 
   // Recalculate article_count and source_count, and merge event_types
-  await query(
+  const updateRes = await query(
     `UPDATE events e
      SET
        article_count = (SELECT COUNT(*) FROM event_articles WHERE event_id = e.id),
@@ -255,7 +277,8 @@ async function linkArticleToEvent(eventId, articleId, relevanceScore = 1.0, inco
          SELECT DISTINCT unnest(array_cat(COALESCE(e.event_types, '{}'), $3::TEXT[]))
        ),
        image_url = COALESCE(e.image_url, (SELECT a.image_url FROM articles a WHERE a.id = $2 AND a.image_url IS NOT NULL LIMIT 1))
-     WHERE e.id = $1`,
+     WHERE e.id = $1
+     RETURNING id, title, category, severity, status, location_name, country_code, lat, lng, image_url, article_count, source_count, last_updated_at`,
     [eventId, articleId, incomingEventTypes]
   );
 
@@ -277,6 +300,15 @@ async function linkArticleToEvent(eventId, articleId, relevanceScore = 1.0, inco
      LIMIT 1`,
     [eventId, articleId]
   );
+
+  // Broadcast real-time SSE notification for updated event
+  try {
+    if (updateRes.rows.length > 0) {
+      eventBroadcaster.broadcast('event_updated', updateRes.rows[0]);
+    }
+  } catch (bcErr) {
+    // Non-blocking
+  }
 }
 
 /**

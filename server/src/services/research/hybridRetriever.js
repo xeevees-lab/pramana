@@ -3,6 +3,99 @@ import { isGeminiConfigured, generateEmbedding } from '../gemini.js';
 import { queryGraphContext } from '../intelligence/knowledgeGraph.js';
 import { expandQuery, pruneHypotheses, detectQueryIntent } from './queryExpander.js';
 import { rankCandidates } from '../ml/newsRanker.js';
+import { getDetailedSourceGroups } from '../intelligence/claimVerifier.js';
+
+/**
+ * Deterministically parse temporal filter constraints from natural search queries.
+ * Supports:
+ * - "as of <date>"
+ * - "before <date>" / "prior to <date>"
+ * - "in <month> <year>" (e.g. "in March 2026")
+ * - "in <year>" (e.g. "in 2025")
+ * - "between <date1> and <date2>"
+ * - "<N> months ago"
+ *
+ * @param {string} queryStr
+ * @returns {{ dateFrom: Date|null, dateTo: Date|null, asOfDate: Date|null, isTemporalQuery: boolean, temporalLabel: string|null }}
+ */
+export function parseTemporalConstraints(queryStr = '') {
+  if (!queryStr) return { dateFrom: null, dateTo: null, asOfDate: null, isTemporalQuery: false, temporalLabel: null };
+
+  const lower = queryStr.toLowerCase();
+  let dateFrom = null;
+  let dateTo = null;
+  let asOfDate = null;
+  let temporalLabel = null;
+
+  // 1. "as of <date>"
+  const asOfMatch = lower.match(/\bas\s+of\s+([a-z]+|\d{4})[\s,-]+(\d{1,2})?[\s,-]*(\d{4})?/i);
+  if (asOfMatch) {
+    const parsed = new Date(asOfMatch[0].replace(/^as\s+of\s+/i, ''));
+    if (!isNaN(parsed.getTime())) {
+      asOfDate = parsed;
+      temporalLabel = `As of ${parsed.toLocaleDateString()}`;
+    }
+  }
+
+  // 2. "before <date>" / "prior to <date>"
+  const beforeMatch = lower.match(/\b(before|prior\s+to)\s+([a-z]+|\d{4})[\s,-]+(\d{1,2})?[\s,-]*(\d{4})?/i);
+  if (beforeMatch && !asOfDate) {
+    const dateStr = beforeMatch[0].replace(/^(before|prior\s+to)\s+/i, '');
+    const parsed = new Date(dateStr);
+    if (!isNaN(parsed.getTime())) {
+      dateTo = parsed;
+      temporalLabel = `Before ${parsed.toLocaleDateString()}`;
+    }
+  }
+
+  // 3. "in <month> <year>" e.g. "in March 2026", "in January 2026"
+  const inMonthMatch = lower.match(/\bin\s+(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{4})\b/i);
+  if (inMonthMatch) {
+    const monthIndex = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'].indexOf(inMonthMatch[1].toLowerCase());
+    const year = parseInt(inMonthMatch[2], 10);
+    dateFrom = new Date(Date.UTC(year, monthIndex, 1));
+    dateTo = new Date(Date.UTC(year, monthIndex + 1, 0, 23, 59, 59));
+    temporalLabel = `${inMonthMatch[1].toUpperCase()} ${year}`;
+  }
+
+  // 4. "in <year>" e.g. "in 2025" or "in 2026"
+  const inYearMatch = !inMonthMatch && lower.match(/\bin\s+(202[0-9])\b/i);
+  if (inYearMatch) {
+    const year = parseInt(inYearMatch[1], 10);
+    dateFrom = new Date(Date.UTC(year, 0, 1));
+    dateTo = new Date(Date.UTC(year, 11, 31, 23, 59, 59));
+    temporalLabel = `Year ${year}`;
+  }
+
+  // 5. "between <date1> and <date2>"
+  const betweenMatch = lower.match(/\bbetween\s+([a-z0-9\s,-]+)\s+and\s+([a-z0-9\s,-]+)\b/i);
+  if (betweenMatch) {
+    const d1 = new Date(betweenMatch[1]);
+    const d2 = new Date(betweenMatch[2]);
+    if (!isNaN(d1.getTime()) && !isNaN(d2.getTime())) {
+      dateFrom = d1;
+      dateTo = d2;
+      temporalLabel = `${d1.toLocaleDateString()} to ${d2.toLocaleDateString()}`;
+    }
+  }
+
+  // 6. "[N] months ago"
+  const monthsAgoMatch = lower.match(/(\d+)\s+months?\s+ago/i);
+  if (monthsAgoMatch) {
+    const m = parseInt(monthsAgoMatch[1], 10);
+    const targetDate = new Date(Date.now() - m * 30 * 24 * 3600 * 1000);
+    dateTo = targetDate;
+    temporalLabel = `Approx. ${m} months ago`;
+  }
+
+  return {
+    dateFrom,
+    dateTo,
+    asOfDate,
+    isTemporalQuery: Boolean(dateFrom || dateTo || asOfDate),
+    temporalLabel,
+  };
+}
 
 /**
  * Configurable thresholds for Two-Stage Multi-Lane Hybrid Retrieval.
@@ -106,6 +199,8 @@ export async function retrieveHybridContext({
   vectorRecallThreshold = VECTOR_RECALL_THRESHOLD,
   finalRelevanceThreshold = FINAL_RELEVANCE_THRESHOLD,
   weights = DEFAULT_RETRIEVAL_WEIGHTS,
+  dateRange = null,
+  asOfDate = null,
 } = {}) {
   const cleanQuery = (userQuery || '').trim();
   if (!cleanQuery) {
@@ -130,7 +225,14 @@ export async function retrieveHybridContext({
   const queryExp = expansion || (await expandQuery(cleanQuery));
   const highSignalTokens = queryExp.highSignalTokens || [];
   const targetEntities = queryExp.targetEntities || [];
-  const temporalIntent = queryExp.temporalIntent || 'GENERAL_TOPIC';
+
+  // Parse natural temporal constraints (e.g. "as of March 2026", "before 2026", etc.)
+  const parsedTemporal = parseTemporalConstraints(cleanQuery);
+  const effectiveDateFrom = dateRange?.from ? new Date(dateRange.from) : parsedTemporal.dateFrom;
+  const effectiveDateTo = dateRange?.to ? new Date(dateRange.to) : parsedTemporal.dateTo;
+  const effectiveAsOf = asOfDate ? new Date(asOfDate) : parsedTemporal.asOfDate;
+  const isHistoricalSearch = Boolean(effectiveDateFrom || effectiveDateTo || effectiveAsOf || queryExp.temporalIntent === 'HISTORICAL');
+  const temporalIntent = isHistoricalSearch ? 'HISTORICAL' : (queryExp.temporalIntent || 'GENERAL_TOPIC');
 
   // 2. Generate 768-dim semantic vector embedding
   let embedding = null;
@@ -148,6 +250,16 @@ export async function retrieveHybridContext({
   // 1a. Semantic pgvector event retrieval
   if (embedding && Array.isArray(embedding)) {
     try {
+      const eventParams = [JSON.stringify(embedding), vectorRecallThreshold];
+      let eventTimeClause = '';
+      if (effectiveAsOf) {
+        eventParams.push(effectiveAsOf);
+        eventTimeClause = `AND first_reported_at <= $${eventParams.length}`;
+      } else if (effectiveDateFrom && effectiveDateTo) {
+        eventParams.push(effectiveDateFrom, effectiveDateTo);
+        eventTimeClause = `AND first_reported_at >= $${eventParams.length - 1} AND first_reported_at <= $${eventParams.length}`;
+      }
+
       const { rows } = await query(
         `SELECT id, title, summary, category, severity, status, location_name, country_code,
                 source_count, article_count, first_reported_at, last_updated_at, event_types,
@@ -155,9 +267,10 @@ export async function retrieveHybridContext({
          FROM events
          WHERE embedding IS NOT NULL
            AND 1 - (embedding <=> $1::vector) >= $2
+           ${eventTimeClause}
          ORDER BY embedding <=> $1::vector ASC
          LIMIT 25`,
-        [JSON.stringify(embedding), vectorRecallThreshold]
+        eventParams
       );
       for (const row of rows) {
         eventCandidateMap.set(row.id, { ...row, sourceChannel: 'semantic_vector' });
@@ -181,6 +294,15 @@ export async function retrieveHybridContext({
       }
     });
 
+    let eventTimeClause = '';
+    if (effectiveAsOf) {
+      eventParams.push(effectiveAsOf);
+      eventTimeClause = `AND first_reported_at <= $${eventParams.length}`;
+    } else if (effectiveDateFrom && effectiveDateTo) {
+      eventParams.push(effectiveDateFrom, effectiveDateTo);
+      eventTimeClause = `AND first_reported_at >= $${eventParams.length - 1} AND first_reported_at <= $${eventParams.length}`;
+    }
+
     try {
       const { rows } = await query(
         `SELECT id, title, summary, category, severity, status, location_name, country_code,
@@ -188,7 +310,8 @@ export async function retrieveHybridContext({
                 0.5 AS similarity
          FROM events
          WHERE (${eventClauses.join(' OR ')})
-         ORDER BY last_updated_at DESC
+           ${eventTimeClause}
+         ORDER BY ${isHistoricalSearch ? 'first_reported_at ASC' : 'last_updated_at DESC'}
          LIMIT 25`,
         eventParams
       );
@@ -208,6 +331,16 @@ export async function retrieveHybridContext({
   // 2a. Semantic pgvector article retrieval
   if (embedding && Array.isArray(embedding)) {
     try {
+      const artParams = [JSON.stringify(embedding), vectorRecallThreshold];
+      let artTimeClause = '';
+      if (effectiveAsOf) {
+        artParams.push(effectiveAsOf);
+        artTimeClause = `AND a.published_at <= $${artParams.length}`;
+      } else if (effectiveDateFrom && effectiveDateTo) {
+        artParams.push(effectiveDateFrom, effectiveDateTo);
+        artTimeClause = `AND a.published_at >= $${artParams.length - 1} AND a.published_at <= $${artParams.length}`;
+      }
+
       const { rows } = await query(
         `SELECT a.id, a.title, a.summary, a.content, a.url, a.published_at, a.wire_service,
                 a.event_types, a.event_type_scores, a.external_provenance,
@@ -217,9 +350,10 @@ export async function retrieveHybridContext({
          LEFT JOIN sources s ON a.source_id = s.id
          WHERE a.embedding IS NOT NULL
            AND 1 - (a.embedding <=> $1::vector) >= $2
+           ${artTimeClause}
          ORDER BY a.embedding <=> $1::vector ASC
          LIMIT 35`,
-        [JSON.stringify(embedding), vectorRecallThreshold]
+        artParams
       );
       for (const row of rows) {
         articleCandidateMap.set(row.id, { ...row, sourceChannel: 'semantic_vector' });
@@ -243,6 +377,15 @@ export async function retrieveHybridContext({
       }
     });
 
+    let artTimeClause = '';
+    if (effectiveAsOf) {
+      artParams.push(effectiveAsOf);
+      artTimeClause = `AND a.published_at <= $${artParams.length}`;
+    } else if (effectiveDateFrom && effectiveDateTo) {
+      artParams.push(effectiveDateFrom, effectiveDateTo);
+      artTimeClause = `AND a.published_at >= $${artParams.length - 1} AND a.published_at <= $${artParams.length}`;
+    }
+
     try {
       const { rows } = await query(
         `SELECT a.id, a.title, a.summary, a.content, a.url, a.published_at, a.wire_service,
@@ -252,7 +395,8 @@ export async function retrieveHybridContext({
          FROM articles a
          LEFT JOIN sources s ON a.source_id = s.id
          WHERE (${artClauses.join(' OR ')})
-         ORDER BY COALESCE(s.reliability_score, 0.5) DESC, a.published_at DESC
+           ${artTimeClause}
+         ORDER BY COALESCE(s.reliability_score, 0.5) DESC, ${isHistoricalSearch ? 'a.published_at ASC' : 'a.published_at DESC'}
          LIMIT 35`,
         artParams
       );
@@ -562,6 +706,8 @@ export async function retrieveHybridContext({
     claims
   );
 
+  const sourceGroupAnalysis = getDetailedSourceGroups(retainedArticles);
+
   return {
     query: cleanQuery,
     temporalIntent,
@@ -577,11 +723,201 @@ export async function retrieveHybridContext({
     supportedHypotheses,
     unsupportedHypotheses,
     eventFamily: [...new Map(eventFamily.map(ef => [ef.id, ef])).values()],
+    sourceGroups: sourceGroupAnalysis.groups || [],
+    independentSourceCount: sourceGroupAnalysis.independentCount || 0,
+    sourceGroupAnalysis,
+    parsedTemporal,
     candidateStats: {
       rawArticlesFound: articleCandidateMap.size,
       retainedArticlesCount: retainedArticles.length,
       rawEventsFound: eventCandidateMap.size,
       retainedEventsCount: retainedEvents.length,
     },
+  };
+}
+
+/**
+ * Specialized historical memory retrieval across events, articles, claims, entities,
+ * with strict temporal bounding (fromDate, toDate, asOfDate).
+ *
+ * @param {Object} options
+ * @param {string} [options.query] - Search term
+ * @param {Date|string} [options.fromDate] - Start of historical window
+ * @param {Date|string} [options.toDate] - End of historical window
+ * @param {Date|string} [options.asOfDate] - Knowledge state cut-off (only facts known as of this date)
+ * @param {string[]} [options.entityNames] - Specific entities to match
+ * @param {string[]} [options.eventIds] - Specific events to fetch timeline/precedents for
+ * @param {number} [options.limit] - Max articles/events to retrieve
+ * @returns {Promise<Object>}
+ */
+export async function retrieveHistoricalMemory({
+  query: userQuery = '',
+  fromDate = null,
+  toDate = null,
+  asOfDate = null,
+  entityNames = [],
+  eventIds = [],
+  limit = 15,
+} = {}) {
+  const cleanQuery = (userQuery || '').trim();
+  const parsedTemporal = parseTemporalConstraints(cleanQuery);
+  const effectiveFrom = fromDate ? new Date(fromDate) : parsedTemporal.dateFrom;
+  const effectiveTo = toDate ? new Date(toDate) : parsedTemporal.dateTo;
+  const effectiveAsOf = asOfDate ? new Date(asOfDate) : parsedTemporal.asOfDate;
+
+  // Build article temporal query
+  const articleParams = [];
+  const articleWhere = [];
+
+  if (effectiveAsOf) {
+    articleParams.push(effectiveAsOf);
+    articleWhere.push(`a.published_at <= $${articleParams.length}`);
+  } else {
+    if (effectiveFrom) {
+      articleParams.push(effectiveFrom);
+      articleWhere.push(`a.published_at >= $${articleParams.length}`);
+    }
+    if (effectiveTo) {
+      articleParams.push(effectiveTo);
+      articleWhere.push(`a.published_at <= $${articleParams.length}`);
+    }
+  }
+
+  if (cleanQuery) {
+    articleParams.push(`%${cleanQuery}%`);
+    articleWhere.push(`(a.title ILIKE $${articleParams.length} OR a.summary ILIKE $${articleParams.length})`);
+  }
+
+  articleParams.push(limit);
+  const limitPlaceholder = `$${articleParams.length}`;
+
+    const articleQuery = `
+    SELECT a.id, a.title, a.summary, a.url, a.published_at, a.image_url,
+           a.is_wire_reprint, a.syndicated_from_id,
+           s.name AS source_name, s.url AS source_url,
+           COALESCE(s.reliability_score, 0.5) AS source_reliability,
+           e.id AS event_id, e.title AS event_title, e.first_reported_at AS event_date
+    FROM articles a
+    LEFT JOIN sources s ON a.source_id = s.id
+    LEFT JOIN event_articles ea ON a.id = ea.article_id
+    LEFT JOIN events e ON ea.event_id = e.id
+    ${articleWhere.length > 0 ? 'WHERE ' + articleWhere.join(' AND ') : ''}
+    ORDER BY a.published_at DESC
+    LIMIT ${limitPlaceholder}
+  `;
+
+  let articles = [];
+  try {
+    const res = await query(articleQuery, articleParams);
+    articles = res.rows;
+  } catch (err) {
+    console.warn('[retrieveHistoricalMemory] Article retrieval error:', err.message);
+  }
+
+  // Retrieve matching historical events
+  const eventParams = [];
+  const eventWhere = [];
+  if (effectiveAsOf) {
+    eventParams.push(effectiveAsOf);
+    eventWhere.push(`e.first_reported_at <= $${eventParams.length}`);
+  } else {
+    if (effectiveFrom) {
+      eventParams.push(effectiveFrom);
+      eventWhere.push(`e.first_reported_at >= $${eventParams.length}`);
+    }
+    if (effectiveTo) {
+      eventParams.push(effectiveTo);
+      eventWhere.push(`e.first_reported_at <= $${eventParams.length}`);
+    }
+  }
+  if (cleanQuery) {
+    eventParams.push(`%${cleanQuery}%`);
+    eventWhere.push(`(e.title ILIKE $${eventParams.length} OR e.summary ILIKE $${eventParams.length})`);
+  }
+  eventParams.push(limit);
+
+  let events = [];
+  try {
+    const eQuery = `
+      SELECT e.id, e.title, e.summary, e.category, e.severity, e.status,
+             e.location_name, e.country_code, e.lat, e.lng,
+             e.first_reported_at, e.last_updated_at,
+             e.temporal_precedent_id, e.superseded_by_id
+      FROM events e
+      ${eventWhere.length > 0 ? 'WHERE ' + eventWhere.join(' AND ') : ''}
+      ORDER BY e.first_reported_at DESC
+      LIMIT $${eventParams.length}
+    `;
+    const res = await query(eQuery, eventParams);
+    events = res.rows;
+  } catch (err) {
+    console.warn('[retrieveHistoricalMemory] Event retrieval error:', err.message);
+  }
+
+  // Retrieve matching historical claims
+  let claims = [];
+  if (articles.length > 0 || events.length > 0 || cleanQuery) {
+    try {
+      const claimParams = [];
+      const claimWhere = [];
+      if (cleanQuery) {
+        claimParams.push(`%${cleanQuery}%`);
+        claimWhere.push(`c.text ILIKE $${claimParams.length}`);
+      }
+      if (effectiveAsOf) {
+        claimParams.push(effectiveAsOf);
+        claimWhere.push(`(c.claim_date <= $${claimParams.length} OR c.extracted_at <= $${claimParams.length})`);
+      }
+      claimParams.push(limit);
+      const cRes = await query(
+        `SELECT c.id, c.text, c.claimant, c.claim_date, c.claim_type,
+                c.verification_status, c.temporal_status, c.evidence_state,
+                c.extracted_at, e.title AS event_title
+         FROM claims c
+         LEFT JOIN events e ON c.event_id = e.id
+         ${claimWhere.length > 0 ? 'WHERE ' + claimWhere.join(' AND ') : ''}
+         ORDER BY COALESCE(c.claim_date, c.extracted_at) DESC
+         LIMIT $${claimParams.length}`,
+        claimParams
+      );
+      claims = cRes.rows;
+    } catch (cErr) {
+      console.warn('[retrieveHistoricalMemory] Claim retrieval error:', cErr.message);
+    }
+  }
+
+  const sourceGroupAnalysis = getDetailedSourceGroups(articles);
+
+  // Group chronological timeline
+  const timeline = [...articles.map(a => ({
+    type: 'article',
+    id: a.id,
+    title: a.title,
+    date: a.published_at,
+    source: a.source_name,
+    isWireReprint: a.is_wire_reprint,
+  })), ...events.map(e => ({
+    type: 'event',
+    id: e.id,
+    title: e.title,
+    date: e.first_reported_at,
+    category: e.category,
+    severity: e.severity,
+  }))].filter(item => item.date).sort((a, b) => new Date(a.date) - new Date(b.date));
+
+  return {
+    query: cleanQuery,
+    effectiveFrom,
+    effectiveTo,
+    effectiveAsOf,
+    temporalLabel: parsedTemporal.temporalLabel || (effectiveAsOf ? `As of ${effectiveAsOf.toISOString()}` : null),
+    articles,
+    events,
+    claims,
+    sourceGroups: sourceGroupAnalysis.groups || [],
+    independentSourceCount: sourceGroupAnalysis.independentCount || 0,
+    sourceGroupAnalysis,
+    totalArticles: articles.length,
+    timeline,
   };
 }

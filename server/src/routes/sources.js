@@ -1,5 +1,6 @@
 import { query } from '../db/pool.js';
 import { triggerManualIngestion } from '../services/ingestion/scheduler.js';
+import { executeHistoricalBackfill } from '../services/ingestion/historicalBackfill.js';
 
 /**
  * Sources management and ingestion trigger routes.
@@ -159,6 +160,69 @@ export default async function sourcesRoutes(app) {
     } catch (err) {
       return reply.status(500).send({
         error: 'Ingestion Error',
+        message: err.message,
+      });
+    }
+  });
+
+  /**
+   * GET /api/sources/health
+   * Observability endpoint tracking source health, failure counts, and recent ingestion runs.
+   */
+  app.get('/sources/health', async (request, reply) => {
+    try {
+      const [sourcesRes, runsRes] = await Promise.all([
+        query(`
+          SELECT id, name, type, enabled, health_status, consecutive_failures,
+                 last_success_at, last_failure_at, last_error_message, rate_limit_per_minute,
+                 last_fetched_at, reliability_score
+          FROM sources
+          ORDER BY (health_status = 'DEGRADED') DESC, name ASC
+        `),
+        query(`
+          SELECT id, run_type, source_id, status, started_at, completed_at,
+                 records_processed, records_failed, error_details, checkpoint_cursor
+          FROM ingestion_runs
+          ORDER BY started_at DESC
+          LIMIT 20
+        `),
+      ]);
+
+      const healthyCount = sourcesRes.rows.filter(s => s.health_status === 'HEALTHY').length;
+      const degradedCount = sourcesRes.rows.filter(s => s.health_status === 'DEGRADED').length;
+
+      return {
+        overallStatus: degradedCount > 3 ? 'DEGRADED' : 'HEALTHY',
+        healthyCount,
+        degradedCount,
+        totalSources: sourcesRes.rows.length,
+        sources: sourcesRes.rows,
+        recentRuns: runsRes.rows,
+      };
+    } catch (err) {
+      return reply.status(500).send({
+        error: 'Observability Error',
+        message: err.message,
+      });
+    }
+  });
+
+  /**
+   * POST /api/sources/backfill
+   * Controlled, restartable historical backfill with rate limiting and checkpointing.
+   */
+  app.post('/sources/backfill', async (request, reply) => {
+    const { fromDate, toDate, maxBatches = 2 } = request.body || {};
+    try {
+      const result = await executeHistoricalBackfill({
+        fromDate,
+        toDate,
+        maxBatches,
+      });
+      return { status: 'success', result };
+    } catch (err) {
+      return reply.status(500).send({
+        error: 'Backfill Error',
         message: err.message,
       });
     }

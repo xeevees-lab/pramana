@@ -6,6 +6,7 @@ import { fetchNewsApiArticles } from './fetchers/newsapi.js';
 import { normalizeArticle } from './normalizer.js';
 import { computeContentHash, isDuplicate } from './deduplicator.js';
 import { clusterArticle } from './clusterer.js';
+import { detectWireService } from '../intelligence/claimVerifier.js';
 import {
   isGeminiConfigured,
   generateEmbedding,
@@ -39,11 +40,51 @@ export async function ingestSource(source) {
   const startTime = Date.now();
   console.log(`[Pipeline] Starting ingestion for: ${source.name} (${source.type})`);
 
+  // Record start of ingestion run
+  let runId = null;
+  try {
+    const { rows: runRows } = await query(
+      `INSERT INTO ingestion_runs (source_id, run_type, status, started_at)
+       VALUES ($1, 'scheduled', 'running', NOW())
+       RETURNING id`,
+      [source.id]
+    );
+    runId = runRows[0]?.id || null;
+  } catch (runErr) {
+    console.warn('[Pipeline] Could not record ingestion run start:', runErr.message);
+  }
+
   let rawItems = [];
   try {
     rawItems = await fetchFromSource(source);
   } catch (err) {
     console.error(`[Pipeline] Fetch failed for ${source.name}:`, err.message);
+
+    // Update source health failure status
+    try {
+      await query(
+        `UPDATE sources
+         SET consecutive_failures = consecutive_failures + 1,
+             health_status = CASE WHEN consecutive_failures >= 2 THEN 'failing' ELSE 'degraded' END,
+             last_failure_at = NOW(),
+             last_error_message = $1,
+             updated_at = NOW()
+         WHERE id = $2`,
+        [err.message.slice(0, 300), source.id]
+      );
+
+      if (runId) {
+        await query(
+          `UPDATE ingestion_runs
+           SET status = 'failed', error_details = $1, completed_at = NOW()
+           WHERE id = $2`,
+          [err.message, runId]
+        );
+      }
+    } catch (healthErr) {
+      // Non-blocking
+    }
+
     return {
       sourceId: source.id,
       sourceName: source.name,
@@ -59,6 +100,7 @@ export async function ingestSource(source) {
   let ingested = 0;
   let duplicates = 0;
   let skipped = 0;
+  let failed = 0;
   const geminiAvailable = isGeminiConfigured();
 
   for (const raw of rawItems) {
@@ -74,6 +116,9 @@ export async function ingestSource(source) {
         duplicates++;
         continue;
       }
+
+      // Wire service detection
+      const wireService = detectWireService(normalized);
 
       // If Gemini is configured, generate embedding and extract intelligence
       let embedding = null;
@@ -95,16 +140,16 @@ export async function ingestSource(source) {
         }
       }
 
-      // Insert article into PostgreSQL
+      // Insert article into PostgreSQL with wire syndication tracking
       const insertRes = await query(
         `INSERT INTO articles (
            source_id, external_id, url, title, content, summary,
            author, published_at, fetched_at, image_url, image_attribution,
-           language, content_hash, embedding
+           language, content_hash, embedding, wire_service, is_wire_reprint
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
            $7, $8, NOW(), $9, $10,
-           $11, $12, $13
+           $11, $12, $13, $14, $15
          )
          ON CONFLICT (content_hash) DO NOTHING
          RETURNING id, title, summary, published_at, image_url, image_attribution, embedding`,
@@ -122,6 +167,8 @@ export async function ingestSource(source) {
           normalized.language,
           contentHash,
           embedding ? JSON.stringify(embedding) : null,
+          wireService,
+          Boolean(wireService),
         ]
       );
 
@@ -192,11 +239,33 @@ export async function ingestSource(source) {
     }
   }
 
-  // Update source last_fetched_at
-  await query(
-    'UPDATE sources SET last_fetched_at = NOW(), updated_at = NOW() WHERE id = $1',
-    [source.id]
-  );
+  // Update source health and last_fetched_at
+  try {
+    await query(
+      `UPDATE sources
+       SET last_fetched_at = NOW(),
+           last_success_at = NOW(),
+           health_status = 'healthy',
+           consecutive_failures = 0,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [source.id]
+    );
+
+    if (runId) {
+      await query(
+        `UPDATE ingestion_runs
+         SET status = 'completed',
+             records_processed = $1,
+             records_failed = $2,
+             completed_at = NOW()
+         WHERE id = $3`,
+        [ingested, failed, runId]
+      );
+    }
+  } catch (statErr) {
+    console.warn('[Pipeline] Could not update source health stats:', statErr.message);
+  }
 
   // If new articles were ingested, asynchronously refresh Neo4j Knowledge Graph
   if (ingested > 0) {
@@ -244,3 +313,5 @@ export async function ingestAllSources() {
 
   return results;
 }
+
+export { executeHistoricalBackfillBatch } from './historicalBackfill.js';

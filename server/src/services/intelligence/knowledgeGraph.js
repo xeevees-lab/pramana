@@ -222,6 +222,54 @@ export async function syncPostgresToNeo4j() {
       }
     }
 
+    // 7. Sync Evidence and link to Claims
+    const { rows: evidenceRows } = await query(
+      `SELECT id, claim_id, type, text, confidence, url, temporal_relevance, source_group
+       FROM evidence
+       LIMIT 300`
+    );
+    for (const ev of evidenceRows) {
+      await runCypher(
+        `MERGE (evi:Evidence { id: $id })
+         SET evi.text = $text, evi.type = $type, evi.confidence = $confidence,
+             evi.temporalRelevance = $temporalRelevance, evi.sourceGroup = $sourceGroup`,
+        {
+          id: ev.id,
+          text: ev.text || '',
+          type: ev.type || 'corroboration',
+          confidence: ev.confidence || 0.5,
+          temporalRelevance: ev.temporal_relevance || 'CURRENT',
+          sourceGroup: ev.source_group || 'independent',
+        }
+      );
+      nodesCreated++;
+
+      if (ev.claim_id) {
+        const relType = ev.type === 'refutation' || ev.type === 'contradiction' ? 'CONTRADICTED_BY' : 'SUPPORTED_BY';
+        await runCypher(
+          `MATCH (clm:Claim { id: $clmId }), (evi:Evidence { id: $eviId })
+           MERGE (clm)-[:${relType}]->(evi)`,
+          { clmId: ev.claim_id, eviId: ev.id }
+        );
+        relationshipsCreated++;
+      }
+    }
+
+    // 8. Sync Event Temporal Precedents
+    const { rows: precedentEvents } = await query(
+      `SELECT id, temporal_precedent_id
+       FROM events
+       WHERE temporal_precedent_id IS NOT NULL`
+    );
+    for (const pe of precedentEvents) {
+      await runCypher(
+        `MATCH (e1:Event { id: $evId }), (e2:Event { id: $precId })
+         MERGE (e1)-[:PRECEDED_BY]->(e2)`,
+        { evId: pe.id, precId: pe.temporal_precedent_id }
+      );
+      relationshipsCreated++;
+    }
+
     console.log(
       `[KnowledgeGraph] Sync complete: ${nodesCreated} nodes processed, ${relationshipsCreated} relationships mapped.`
     );

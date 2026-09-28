@@ -11,6 +11,7 @@ import EventPage from './pages/EventPage';
 import ArticlePage from './pages/ArticlePage';
 import ProfilePage from './pages/ProfilePage';
 import SettingsPage from './pages/SettingsPage';
+import FactCheckPage from './pages/FactCheckPage';
 import NotFoundPage from './pages/NotFoundPage';
 import FloatingIntelligence from './components/common/FloatingIntelligence';
 import './styles/login.css';
@@ -63,7 +64,7 @@ export default function App() {
           <Route path="/explore" element={<ExplorePage />} />
           <Route path="/live" element={<LivePage />} />
           <Route path="/ask" element={<AskPage />} />
-          <Route path="/fact-check" element={<Navigate to="/ask?mode=fact-check" replace />} />
+          <Route path="/fact-check" element={<FactCheckPage />} />
           <Route path="/event/:id" element={<EventPage />} />
           <Route path="/article/:id" element={<ArticlePage />} />
           <Route path="/profile" element={<ProfilePage />} />

@@ -1,5 +1,7 @@
 import { query } from '../db/pool.js';
 import { assembleEventReport } from '../services/intelligence/eventReport.js';
+import { eventBroadcaster } from '../services/intelligence/eventBroadcaster.js';
+import { getDetailedSourceGroups } from '../services/intelligence/claimVerifier.js';
 
 /**
  * Events and intelligence query routes.
@@ -268,6 +270,8 @@ export default async function eventsRoutes(app) {
       relatedEventsRes.rows
     );
 
+    const sourceGroupAnalysis = getDetailedSourceGroups(articlesRes.rows);
+
     return {
       event,
       articles: articlesRes.rows,
@@ -276,7 +280,60 @@ export default async function eventsRoutes(app) {
       narratives: narrativesRes.rows,
       forecasts: forecastsRes.rows,
       relatedEvents: relatedEventsRes.rows,
+      sourceGroups: sourceGroupAnalysis.groups || [],
+      independentSourceCount: sourceGroupAnalysis.independentCount || 0,
+      totalArticlesCount: articlesRes.rows.length,
       report,
     };
+  });
+
+  /**
+   * GET /api/events/stream
+   * Genuine Server-Sent Events (SSE) push stream for live event cluster additions and updates.
+   * Emits live events as they are clustered and heartbeat comments every 15 seconds.
+   */
+  app.get('/events/stream', async (request, reply) => {
+    reply.hijack();
+    const res = reply.raw;
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'Access-Control-Allow-Origin': '*',
+    });
+    res.flushHeaders?.();
+
+    // Initial connection acknowledgement
+    res.write(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date().toISOString() })}\n\n`);
+
+    // Replay recent buffered messages for catch-up
+    const recent = eventBroadcaster.getRecentMessages(5);
+    for (const msg of recent.reverse()) {
+      res.write(`data: ${JSON.stringify(msg)}\n\n`);
+    }
+
+    // Ping heartbeat
+    const pingTimer = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(': ping\n\n');
+      }
+    }, 15000);
+
+    const onBroadcast = (message) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(message)}\n\n`);
+      }
+    };
+
+    eventBroadcaster.on('broadcast', onBroadcast);
+
+    const cleanup = () => {
+      clearInterval(pingTimer);
+      eventBroadcaster.off('broadcast', onBroadcast);
+    };
+
+    request.raw.on('close', cleanup);
+    request.raw.on('error', cleanup);
   });
 }
