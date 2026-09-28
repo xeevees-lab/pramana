@@ -490,3 +490,71 @@
   color: var(--color-ink-primary, #0f172a);
   line-height: 1.4;
 }
+
+/* Topic & Relevance Gate Modifiers */
+.fact-check-verdict-banner--topic {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+
+.fact-check-state-badge--topic {
+  background: #f1f5f9;
+  color: #334155;
+  border-color: #cbd5e1;
+}
+
+.fact-check-relevance-tag {
+  font-size: 0.625rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 3px;
+  letter-spacing: 0.04em;
+  display: inline-block;
+}
+
+.fact-check-relevance-tag--directly {
+  background: #dcfce7;
+  color: #15803d;
+  border: 1px solid #bbf7d0;
+}
+
+.fact-check-relevance-tag--partially {
+  background: #fef9c3;
+  color: #854d0e;
+  border: 1px solid #fde047;
+}
+
+.fact-check-relevance-tag--background {
+  background: #f1f5f9;
+  color: #64748b;
+  border: 1px solid #e2e8f0;
+}
+
+.fact-check-limitations-card {
+  background: #fffbeb;
+  border: 1px solid #fef3c7;
+  border-radius: 8px;
+  padding: 1.25rem;
+  margin-top: 1rem;
+}
+
+.fact-check-limitations-title {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #92400e;
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 0.35rem;
+}
+
+.fact-check-limitations-body {
+  font-size: 0.875rem;
+  color: #78350f;
+  line-height: 1.5;
+  margin: 0;
+}
+

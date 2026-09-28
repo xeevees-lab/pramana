@@ -161,11 +161,10 @@ export default async function askRoutes(app) {
   });
 
   /**
-   * POST /api/ask/query
-   * Unified conversational research endpoint supporting text, topic, URLs, and video URLs.
-   * Seamlessly persists conversation history and referent context when authenticated.
+    /**
+   * Shared handler for unified conversational intelligence queries.
    */
-  app.post('/ask/query', { preHandler: [optionalAuth] }, async (request, reply) => {
+  const handleAskQuery = async (request, reply) => {
     const {
       query: userQuery,
       mode = 'ask',
@@ -270,7 +269,19 @@ export default async function askRoutes(app) {
         message: err.message || 'An error occurred while processing the research query.',
       });
     }
-  });
+  };
+
+  /**
+   * POST /api/ask/query
+   * Unified conversational research endpoint supporting text, topic, URLs, and video URLs.
+   */
+  app.post('/ask/query', { preHandler: [optionalAuth] }, handleAskQuery);
+
+  /**
+   * POST /api/intelligence/ask
+   * Intelligence orchestration endpoint alias adhering to Section 10 specification.
+   */
+  app.post('/intelligence/ask', { preHandler: [optionalAuth] }, handleAskQuery);
 
   /**
    * POST /api/ask/fact-check

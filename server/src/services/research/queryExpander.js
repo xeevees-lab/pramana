@@ -126,7 +126,7 @@ export function classifyTemporalIntent(query = '') {
  * Detect structured query intent across the 20 news intent taxonomy.
  *
  * @param {string} query
- * @param {'ask'|'fact_check'|'research'} mode
+ * @param {'ask'|'fact_check'} mode
  * @returns {{
  *   primaryIntent: string,
  *   intents: string[],
@@ -208,7 +208,6 @@ export function detectQueryIntent(query = '', mode = 'ask') {
     /\b(what caused|why did|cause of|root cause|how did .* happen|reasons? for)\b/i.test(lower)
   ) {
     intents.push('CAUSE');
-    if (mode === 'research') intents.push('RESEARCH_FINDING');
     expectedEventTypes.push('REPORT', 'INVESTIGATION', 'DISASTER', 'CONFLICT', 'ANALYSIS');
   }
 
@@ -298,7 +297,7 @@ export function detectQueryIntent(query = '', mode = 'ask') {
  * These are candidate investigation paths, NOT established facts.
  *
  * @param {string} userQuery - The input prompt, topic, or claim
- * @param {'ask'|'fact_check'|'research'} mode - Query mode
+ * @param {'ask'|'fact_check'} mode - Query mode
  * @returns {Promise<{
  *   originalQuery: string,
  *   temporalIntent: string,

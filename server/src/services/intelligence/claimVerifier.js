@@ -1,3 +1,5 @@
+import { filterEvidenceForClaim } from './claimRelevance.js';
+
 /**
  * Known wire services and syndicated news aggregators.
  */
@@ -339,15 +341,24 @@ export function verifyClaim(
   options = {}
 ) {
   const claimText = claim?.text || '';
-  const detailedSupporting = getDetailedSourceGroups(supportingArticles);
-  const detailedContradicting = getDetailedSourceGroups(contradictingArticles);
+
+  // Apply Relevance Gate to filter candidate evidence
+  const filteredSupporting = filterEvidenceForClaim(supportingArticles, claimText);
+  const filteredContradicting = filterEvidenceForClaim(contradictingArticles, claimText);
+
+  // Usable evidence must be directly or partially relevant (never background-only)
+  const usableSupporting = filteredSupporting.usableEvidence;
+  const usableContradicting = filteredContradicting.usableEvidence;
+
+  const detailedSupporting = getDetailedSourceGroups(usableSupporting);
+  const detailedContradicting = getDetailedSourceGroups(usableContradicting);
 
   const indepSupportingCount = detailedSupporting.independentCount;
   const indepContradictingCount = detailedContradicting.independentCount;
 
   // 1. Direct Contradiction Evaluation
   if (indepContradictingCount > 0) {
-    const topContradictor = contradictingArticles[0];
+    const topContradictor = usableContradicting[0];
     const contradictorName = topContradictor?.source_name || 'Independent Reporting';
 
     if (indepSupportingCount > 0) {
@@ -361,9 +372,11 @@ export function verifyClaim(
         contradictingSourceGroups: detailedContradicting.groups,
         provenance: 'NEWS REPORTING',
         explanation: `Available sources directly conflict on this point: corroborated reporting exists both asserting and contesting this claim (${indepSupportingCount} supporting vs ${indepContradictingCount} contesting source group(s)).`,
-        sources: [...supportingArticles, ...contradictingArticles],
-        supportingCount: supportingArticles.length,
-        contradictingCount: contradictingArticles.length,
+        sources: [...usableSupporting, ...usableContradicting],
+        backgroundSources: filteredSupporting.backgroundOnly,
+        supportingCount: usableSupporting.length,
+        contradictingCount: usableContradicting.length,
+        relevanceBreakdown: filteredSupporting.relevanceBreakdown,
       };
     }
 
@@ -376,14 +389,16 @@ export function verifyClaim(
       contradictingSourceGroups: detailedContradicting.groups,
       provenance: 'NEWS REPORTING',
       explanation: `Reporting by ${contradictorName} and ${indepContradictingCount} independent group(s) presents direct contradictory evidence or specific refutation of this claim.`,
-      sources: contradictingArticles,
+      sources: usableContradicting,
+      backgroundSources: filteredSupporting.backgroundOnly,
       supportingCount: 0,
-      contradictingCount: contradictingArticles.length,
+      contradictingCount: usableContradicting.length,
+      relevanceBreakdown: filteredSupporting.relevanceBreakdown,
     };
   }
 
   // 2. Hierarchy Check
-  const independentSources = getIndependentSourceClusters(supportingArticles);
+  const independentSources = getIndependentSourceClusters(usableSupporting);
   const indepCount = independentSources.length;
 
   const hasPrimarySource = independentSources.some(
@@ -404,12 +419,14 @@ export function verifyClaim(
       provenance: 'PUBLIC SIGNAL',
       explanation: 'This assertion circulates across public commentary or social channels but lacks independent journalistic or primary source verification.',
       sources: independentSources,
-      supportingCount: supportingArticles.length,
+      backgroundSources: filteredSupporting.backgroundOnly,
+      supportingCount: usableSupporting.length,
       contradictingCount: 0,
+      relevanceBreakdown: filteredSupporting.relevanceBreakdown,
     };
   }
 
-  // 3. Corroborated Verification Check
+  // 3. Corroborated Verification Check (Direct/partial relevant evidence required)
   if (hasPrimarySource || indepCount >= 2) {
     return {
       status: 'VERIFIED',
@@ -423,8 +440,10 @@ export function verifyClaim(
         ? 'Corroborated by authoritative primary source / official governmental or scientific documentation.'
         : `Corroborated across ${indepCount} independent news reporting groups (${detailedSupporting.totalArticles} total article(s), wire syndication de-duplicated).`,
       sources: independentSources,
-      supportingCount: supportingArticles.length,
+      backgroundSources: filteredSupporting.backgroundOnly,
+      supportingCount: usableSupporting.length,
       contradictingCount: 0,
+      relevanceBreakdown: filteredSupporting.relevanceBreakdown,
     };
   }
 
@@ -433,7 +452,7 @@ export function verifyClaim(
     const isWire = detailedSupporting.groups[0]?.isWireSyndicate;
     return {
       status: 'UNVERIFIED',
-      evidenceState: 'INSUFFICIENT_EVIDENCE',
+      evidenceState: 'MOSTLY_SUPPORTED',
       badgeLabel: isWire ? 'SINGLE WIRE REPORT' : 'SINGLE SOURCE REPORT',
       independentSourceCount: 1,
       supportingSourceGroups: detailedSupporting.groups,
@@ -443,12 +462,15 @@ export function verifyClaim(
         ? `Reported via a single wire syndicate (${detailedSupporting.groups[0]?.groupName}) across ${detailedSupporting.totalArticles} syndicated republishing(s); secondary independent corroboration is pending.`
         : 'Reported by a single outlet; secondary independent source corroboration is not yet established in the corpus.',
       sources: independentSources,
-      supportingCount: supportingArticles.length,
+      backgroundSources: filteredSupporting.backgroundOnly,
+      supportingCount: usableSupporting.length,
       contradictingCount: 0,
+      relevanceBreakdown: filteredSupporting.relevanceBreakdown,
     };
   }
 
-  // 5. Zero Corroboration Fallback
+  // 5. Zero Directly Relevant Corroboration Fallback
+  const bgCount = filteredSupporting.backgroundOnly.length;
   return {
     status: 'UNVERIFIED',
     evidenceState: 'INSUFFICIENT_EVIDENCE',
@@ -457,10 +479,14 @@ export function verifyClaim(
     supportingSourceGroups: [],
     contradictingSourceGroups: [],
     provenance: 'NEWS REPORTING',
-    explanation: 'Insufficient independent evidence is currently available in the PRAMĀṆA knowledge corpus to substantiate this assertion.',
+    explanation: bgCount > 0
+      ? `Retrieved articles mention the entity or general context (${bgCount} background record(s)), but do not contain direct corroborating evidence addressing this specific assertion.`
+      : 'Insufficient independent evidence is currently available in the PRAMĀṆA knowledge corpus to substantiate this assertion.',
     sources: [],
+    backgroundSources: filteredSupporting.backgroundOnly,
     supportingCount: 0,
     contradictingCount: 0,
+    relevanceBreakdown: filteredSupporting.relevanceBreakdown,
   };
 }
 

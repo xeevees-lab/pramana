@@ -1366,5 +1366,247 @@
   font-size: 0.8125rem;
 }
 
+/* ==========================================================================
+   Ask Workspace: Chronological Timeline & Layer 2 Evidence Audit
+   ========================================================================== */
 
+/* Chronological Timeline Section */
+.ask-workspace__timeline-section {
+  margin-top: 1rem;
+  padding: 1rem;
+  background: #FDFEFE;
+  border: 1px solid #E2E8F0;
+  border-radius: 8px;
+}
 
+.ask-workspace__timeline-header {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: #1E293B;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ask-workspace__timeline-track {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  position: relative;
+  padding-left: 1.25rem;
+  border-left: 2px solid #E2E8F0;
+  margin-left: 0.5rem;
+}
+
+.ask-workspace__timeline-node {
+  position: relative;
+}
+
+.ask-workspace__timeline-node-dot {
+  position: absolute;
+  left: -1.45rem;
+  top: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #7C3AED;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 0 0 1px #7C3AED;
+}
+
+.ask-workspace__timeline-node-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.6875rem;
+  margin-bottom: 2px;
+}
+
+.ask-workspace__timeline-node-date {
+  font-weight: 600;
+  color: #64748B;
+}
+
+.ask-workspace__timeline-phase {
+  font-size: 0.625rem;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  text-transform: uppercase;
+  background: #F1F5F9;
+  color: #475569;
+}
+
+.ask-workspace__timeline-phase--before {
+  background: #EFF6FF;
+  color: #1D4ED8;
+}
+
+.ask-workspace__timeline-phase--during {
+  background: #FAF5FF;
+  color: #6D28D9;
+}
+
+.ask-workspace__timeline-phase--latest {
+  background: #ECFDF5;
+  color: #047857;
+}
+
+.ask-workspace__timeline-node-source {
+  color: #94A3B8;
+  font-style: italic;
+}
+
+.ask-workspace__timeline-node-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #0F172A;
+  line-height: 1.4;
+}
+
+.ask-workspace__timeline-node-title a {
+  color: #6D28D9;
+  text-decoration: none;
+}
+
+.ask-workspace__timeline-node-title a:hover {
+  text-decoration: underline;
+}
+
+.ask-workspace__timeline-node-desc {
+  font-size: 0.75rem;
+  color: #475569;
+  margin: 2px 0 0 0;
+  line-height: 1.4;
+}
+
+/* Header Meta & Live Indicator */
+.ask-workspace__header-meta {
+  display: flex;
+  align-items: center;
+}
+
+.ask-workspace__status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: #4B5563;
+  background: #F3F4F6;
+  padding: 4px 10px;
+  border-radius: 12px;
+  border: 1px solid #E5E7EB;
+  font-weight: 500;
+}
+
+.ask-workspace__live-indicator {
+  color: #10B981;
+  font-size: 0.75rem;
+}
+
+/* Layer 2 Evidence Audit Cards & Layout */
+.ask-workspace__audit-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  margin-bottom: 0.875rem;
+}
+
+.ask-workspace__audit-card {
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ask-workspace__audit-card-title {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: #64748B;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.ask-workspace__audit-card-value {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: #0F172A;
+}
+
+.ask-workspace__limitations-box {
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 0.75rem;
+  color: #92400E;
+  margin-bottom: 0.875rem;
+  line-height: 1.4;
+}
+
+.ask-workspace__source-groups-section {
+  margin-bottom: 1rem;
+}
+
+.ask-workspace__source-groups-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.ask-workspace__source-group-card {
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ask-workspace__source-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.75rem;
+  color: #1E293B;
+}
+
+.ask-workspace__wire-badge {
+  font-size: 0.625rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  background: #FEF3C7;
+  color: #92400E;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.ask-workspace__syndication-list {
+  font-size: 0.6875rem;
+  color: #64748B;
+  line-height: 1.3;
+}
+
+.ask-workspace__syndication-label {
+  display: block;
+  font-weight: 600;
+  color: #475569;
+}
+
+.ask-workspace__syndication-outlets {
+  color: #64748B;
+}
+
+.ask-workspace__independent-tag {
+  font-size: 0.6875rem;
+  color: #059669;
+  font-weight: 500;
+}

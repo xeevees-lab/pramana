@@ -230,29 +230,147 @@ function MLForecastCard({ forecast, mode, queryIntent }) {
 }
 
 /**
- * Collapsible Evidence & Verification Drawer (Part 20)
- * Holds raw claims, verified picture, knowledge graph entities, and living events
+ * Chronological Timeline Component (Section 5 & 20)
+ * Visualizes chronological milestones when temporal sequence is relevant
+ */
+function TimelineSection({ timeline }) {
+  if (!timeline || timeline.length === 0) return null;
+
+  return (
+    <div className="ask-workspace__timeline-section">
+      <div className="ask-workspace__timeline-header">
+        <span>⏱️</span> Chronological Timeline ({timeline.length} milestones)
+      </div>
+      <div className="ask-workspace__timeline-track">
+        {timeline.map((item, idx) => (
+          <div key={item.id || idx} className="ask-workspace__timeline-node">
+            <div className="ask-workspace__timeline-node-dot" />
+            <div className="ask-workspace__timeline-node-content">
+              <div className="ask-workspace__timeline-node-meta">
+                <span className="ask-workspace__timeline-node-date">
+                  {item.timestamp ? new Date(item.timestamp).toLocaleDateString(undefined, {
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  }) : 'Undated'}
+                </span>
+                {item.phase && (
+                  <span className={`ask-workspace__timeline-phase ask-workspace__timeline-phase--${(item.phase || '').toLowerCase()}`}>
+                    {item.phase}
+                  </span>
+                )}
+                {item.source && (
+                  <span className="ask-workspace__timeline-node-source">
+                    {item.source}
+                  </span>
+                )}
+              </div>
+              <div className="ask-workspace__timeline-node-title">
+                {item.url ? (
+                  <a href={item.url} target="_blank" rel="noopener noreferrer">
+                    {item.title} ↗
+                  </a>
+                ) : (
+                  <span>{item.title}</span>
+                )}
+              </div>
+              {item.description && (
+                <p className="ask-workspace__timeline-node-desc">
+                  {item.description}
+                </p>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Collapsible Evidence & Verification Drawer (Section 6: Layer 2 Evidence Audit)
+ * Secondary audit exposing: sources, publication dates, source groups,
+ * internal vs external records, claims extracted, and limitations.
  */
 function EvidenceDrawer({ msg }) {
+  const drawer = msg.evidenceDrawer || {};
   const hasClaims = msg.claims && msg.claims.length > 0;
   const hasEntities = msg.graphContext?.entities && msg.graphContext.entities.length > 0;
   const hasEvents = msg.events && msg.events.length > 0;
   const hasCausal = msg.causalChain?.stages && Object.values(msg.causalChain.stages).some((s) => s.status !== 'MISSING_EVIDENCE');
+  const sourceGroups = drawer.sourceGroups || [];
+  const internalCount = drawer.internalRecordsCount ?? (msg.articles?.filter(a => !a.is_external).length || 0);
+  const externalCount = drawer.externalRecordsCount ?? (msg.articles?.filter(a => a.is_external).length || 0);
+  const uncertainty = drawer.uncertaintyExplanation || (msg.evidenceSufficiency?.isSufficient === false ? msg.evidenceSufficiency.reason : null);
 
-  if (!hasClaims && !hasEntities && !hasEvents && !hasCausal && !msg.theVerifiedPicture) {
+  if (!hasClaims && !hasEntities && !hasEvents && !hasCausal && !msg.theVerifiedPicture && sourceGroups.length === 0 && !uncertainty) {
     return null;
   }
 
   const claimCount = msg.claims?.length || 0;
-  const eventCount = msg.events?.length || 0;
+  const indepCount = drawer.sourceGroupsCount || (sourceGroups.length > 0 ? sourceGroups.length : (msg.sources?.length || 0));
 
   return (
     <details className="ask-workspace__evidence-drawer">
       <summary>
-        <span>🔍 Evidence & Verification Details ({claimCount} claim{claimCount === 1 ? '' : 's'}, {eventCount} event{eventCount === 1 ? '' : 's'})</span>
-        <span style={{ fontSize: '0.6875rem', color: '#8B5CF6' }}>Toggle verification drawer ▾</span>
+        <span>🔍 Layer 2: Evidence Audit &amp; Verification Details ({claimCount} claim{claimCount === 1 ? '' : 's'}, {indepCount} source cluster{indepCount === 1 ? '' : 's'})</span>
+        <span style={{ fontSize: '0.6875rem', color: '#8B5CF6' }}>Toggle verification audit ▾</span>
       </summary>
       <div className="ask-workspace__evidence-drawer-content">
+        {/* Layer 2 Audit Summary Cards */}
+        <div className="ask-workspace__audit-summary-grid">
+          <div className="ask-workspace__audit-card">
+            <span className="ask-workspace__audit-card-title">PRAMĀṆA Institutional Memory</span>
+            <span className="ask-workspace__audit-card-value">{internalCount} local record{internalCount === 1 ? '' : 's'}</span>
+          </div>
+          <div className="ask-workspace__audit-card">
+            <span className="ask-workspace__audit-card-title">Live External Evidence</span>
+            <span className="ask-workspace__audit-card-value">{externalCount} grounded record{externalCount === 1 ? '' : 's'}</span>
+          </div>
+          <div className="ask-workspace__audit-card">
+            <span className="ask-workspace__audit-card-title">Independent Source Groups</span>
+            <span className="ask-workspace__audit-card-value">{indepCount} cluster{indepCount === 1 ? '' : 's'}</span>
+          </div>
+        </div>
+
+        {/* Uncertainty / Limitations Callout */}
+        {uncertainty && (
+          <div className="ask-workspace__limitations-box">
+            <strong>Evidence Assessment &amp; Uncertainty:</strong> {uncertainty}
+          </div>
+        )}
+
+        {/* Source Independence & Wire Syndication Groups */}
+        {sourceGroups.length > 0 && (
+          <div className="ask-workspace__source-groups-section">
+            <div className="ask-workspace__section-heading">
+              <span>📰</span> Source Independence &amp; Wire Deduplication ({sourceGroups.length} groups)
+            </div>
+            <div className="ask-workspace__source-groups-grid">
+              {sourceGroups.map((grp, gIdx) => (
+                <div key={gIdx} className="ask-workspace__source-group-card">
+                  <div className="ask-workspace__source-group-header">
+                    <strong>{grp.originalSource || grp.rootPublisher || 'Reporting Group'}</strong>
+                    {grp.isWireOriginated && (
+                      <span className="ask-workspace__wire-badge">Wire Service</span>
+                    )}
+                  </div>
+                  {grp.syndications && grp.syndications.length > 0 ? (
+                    <div className="ask-workspace__syndication-list">
+                      <span className="ask-workspace__syndication-label">Syndicated across {grp.syndications.length} outlets:</span>
+                      <span className="ask-workspace__syndication-outlets">
+                        {grp.syndications.map((s) => s.publisher || s.name || s).join(', ')}
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="ask-workspace__independent-tag">Materially independent dispatch</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* The Verified Picture if present inside drawer */}
         {msg.theVerifiedPicture && (
           <div className="ask-workspace__verified-callout">
@@ -388,7 +506,7 @@ function EvidenceDrawer({ msg }) {
         {hasCausal && (
           <div className="ask-workspace__causal-section" style={{ marginTop: '8px' }}>
             <div className="ask-workspace__section-heading">
-              <span>⤹</span> Causal Sequence & Mechanism
+              <span>⤹</span> Causal Sequence &amp; Mechanism
             </div>
             <div className="ask-workspace__causal-grid">
               {Object.entries(msg.causalChain.stages)
@@ -414,12 +532,11 @@ function EvidenceDrawer({ msg }) {
 
 export default function AskPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialMode = searchParams.get('mode') === 'fact-check' ? 'fact_check' : (searchParams.get('mode') || 'ask');
   const urlConvId = searchParams.get('cid');
+  const urlQuery = searchParams.get('q');
 
   const { user } = useAuthStore();
 
-  const [mode, setMode] = useState(initialMode);
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -428,23 +545,10 @@ export default function AskPage() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [loadingConversations, setLoadingConversations] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
-  const [selectedModel, setSelectedModel] = useState('gemini-2.5-flash');
+  const [selectedModel, setSelectedModel] = useState('gemini-3.5-flash-lite');
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [isMicActive, setIsMicActive] = useState(false);
   const threadEndRef = useRef(null);
-
-
-  // Sync mode changes with URL query parameter
-  const handleModeChange = (newMode) => {
-    setMode(newMode);
-    const newParams = new URLSearchParams(searchParams);
-    if (newMode === 'ask') {
-      newParams.delete('mode');
-    } else {
-      newParams.set('mode', newMode === 'fact_check' ? 'fact-check' : newMode);
-    }
-    setSearchParams(newParams);
-  };
 
   // Auto-scroll to bottom of thread
   useEffect(() => {
@@ -517,9 +621,6 @@ export default function AskPage() {
       });
 
       setMessages(loadedMessages);
-      if (res.conversation?.mode) {
-        setMode(res.conversation.mode);
-      }
     } catch (err) {
       console.error('Failed to load conversation:', err);
     } finally {
@@ -533,6 +634,13 @@ export default function AskPage() {
       loadConversation(urlConvId);
     }
   }, [urlConvId, user]);
+
+  // Run initial query if query param (?q=...) is provided in URL
+  useEffect(() => {
+    if (urlQuery && messages.length === 0 && !loading) {
+      handleSubmit(null, urlQuery);
+    }
+  }, [urlQuery]);
 
   // Start fresh conversation
   const handleNewChat = () => {
@@ -564,7 +672,7 @@ export default function AskPage() {
     if (!queryToSend || loading) return;
 
     // Add user message to thread
-    const userMsg = { role: 'user', content: queryToSend, mode };
+    const userMsg = { role: 'user', content: queryToSend, mode: 'ask' };
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setLoading(true);
@@ -576,10 +684,10 @@ export default function AskPage() {
     }));
 
     try {
-      const endpoint = mode === 'fact_check' ? '/ask/fact-check' : '/ask/query';
+      const endpoint = '/ask/query';
       const payload = {
         query: queryToSend,
-        mode,
+        mode: 'ask',
         conversationHistory,
         conversationId: activeConversationId || undefined,
       };
@@ -596,7 +704,7 @@ export default function AskPage() {
 
       const assistantMsg = {
         role: 'assistant',
-        mode: result.mode || mode,
+        mode: 'ask',
         answer: result.answer,
         directAnswer: result.directAnswer || result.answer,
         executiveSummary: result.executiveSummary || result.answer,
@@ -626,7 +734,7 @@ export default function AskPage() {
         ...prev,
         {
           role: 'assistant',
-          mode,
+          mode: 'ask',
           answer: err.message || 'An error occurred while researching this query. Please check connection and try again.',
           provenance: 'PUBLIC SIGNAL',
           claims: [],
@@ -777,35 +885,11 @@ export default function AskPage() {
               </h1>
             </div>
 
-            {/* Mode Selector */}
-            <div className="ask-workspace__modes" role="tablist" aria-label="Research Modes">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'ask'}
-                className={`ask-workspace__mode-btn ${mode === 'ask' ? 'ask-workspace__mode-btn--active' : ''}`}
-                onClick={() => handleModeChange('ask')}
-              >
-                <span>💬</span> Ask
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'fact_check'}
-                className={`ask-workspace__mode-btn ${mode === 'fact_check' ? 'ask-workspace__mode-btn--active' : ''}`}
-                onClick={() => handleModeChange('fact_check')}
-              >
-                <span>⚖️</span> Fact Check
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'research'}
-                className={`ask-workspace__mode-btn ${mode === 'research' ? 'ask-workspace__mode-btn--active' : ''}`}
-                onClick={() => handleModeChange('research')}
-              >
-                <span>🔬</span> Deep Research
-              </button>
+            <div className="ask-workspace__header-meta">
+              <span className="ask-workspace__status-badge">
+                <span className="ask-workspace__live-indicator">●</span>
+                Conversational Intelligence &amp; Verification
+              </span>
             </div>
           </div>
         </header>
@@ -865,9 +949,9 @@ export default function AskPage() {
                     onChange={(e) => setSelectedModel(e.target.value)}
                     aria-label="Select intelligence model"
                   >
-                    <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-                    <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
-                    <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
+                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</option>
+                    <option value="gemini-3.7-flash">Gemini 3.7 Flash</option>
+                    <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
                   </select>
                 </div>
 
@@ -983,223 +1067,30 @@ export default function AskPage() {
                       </div>
                     )}
 
-                    {/* MODE-SPECIFIC INTELLIGENCE FLOW (Part 20 & 21) */}
-                    {msg.mode === 'fact_check' ? (
-                      /* ================= FACT CHECK MODE ================= */
-                      <>
-                        {/* The Verified Picture Callout */}
-                        {msg.theVerifiedPicture && (
-                          <div className="ask-workspace__verified-callout">
-                            <div className="ask-workspace__verified-title">
-                              <span>✓</span> The Verified Picture
-                            </div>
-                            <p className="ask-workspace__verified-text">{msg.theVerifiedPicture}</p>
-                          </div>
-                        )}
+                    {/* Unified Multi-Layer Intelligence Answer Flow */}
+                    {/* 1. Direct Editorial Answer (2-6 paragraphs) */}
+                    <div className="ask-workspace__report-body">
+                      {(msg.directAnswer || msg.executiveSummary || msg.answer || '')
+                        .split('\n\n')
+                        .map((paragraph, pIdx) => (
+                          <CleanParagraph key={pIdx} text={paragraph} />
+                        ))}
+                    </div>
 
-                        {/* Direct editorial synthesis */}
-                        <div className="ask-workspace__report-body">
-                          {(msg.executiveSummary || msg.answer || '')
-                            .split('\n\n')
-                            .map((paragraph, pIdx) => (
-                              <CleanParagraph key={pIdx} text={paragraph} />
-                            ))}
-                        </div>
+                    {/* 2. Key Developments Cards */}
+                    <KeyDevelopmentsList developments={msg.keyDevelopments} />
 
-                        {/* Evaluated Claims Grid with Badges */}
-                        {msg.claims && msg.claims.length > 0 && (
-                          <div className="ask-workspace__claims-section">
-                            <div className="ask-workspace__claims-title">
-                              Evaluated Claims ({msg.claims.length})
-                            </div>
-                            <div className="ask-workspace__claims-grid">
-                              {msg.claims.map((claim, cIdx) => (
-                                <div key={cIdx} className="ask-workspace__claim-item">
-                                  <div className="ask-workspace__claim-meta">
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                        <span
-                                          className={`badge ${
-                                            claim.status === 'VERIFIED'
-                                              ? 'badge--verified'
-                                              : claim.status === 'CONTRADICTED'
-                                              ? 'badge--contradicted'
-                                              : 'badge--unverified'
-                                          }`}
-                                        >
-                                          {claim.badgeLabel || claim.status}
-                                        </span>
-                                        {claim.independentSourceCount > 0 && (
-                                          <span style={{ fontSize: '0.6875rem', color: '#6B7280' }}>
-                                            {claim.independentSourceCount} indep. outlet(s)
-                                          </span>
-                                        )}
-                                      </div>
-                                      <span style={{ fontSize: '0.625rem', color: '#9CA3AF', lineHeight: 1.3, marginTop: '1px' }}>
-                                        {claim.status === 'VERIFIED'
-                                          ? 'Corroborated by independent reporting'
-                                          : claim.status === 'CONTRADICTED'
-                                          ? 'Contradicted by identified source(s)'
-                                          : 'Insufficient independent evidence to verify'}
-                                      </span>
-                                    </div>
-                                  </div>
-                                  <p className="ask-workspace__claim-text">&ldquo;{claim.text}&rdquo;</p>
-                                  {claim.explanation && (
-                                    <div style={{ fontSize: '0.6875rem', color: '#6B7280', marginTop: '4px' }}>
-                                      {claim.explanation}
-                                    </div>
-                                  )}
-                                  {claim.claimType && (
-                                    <div style={{
-                                      marginTop: '6px',
-                                      paddingTop: '6px',
-                                      borderTop: '1px solid #F3F4F6',
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      gap: '6px',
-                                    }}>
-                                      <span style={{ fontSize: '0.625rem', fontWeight: 600, color: '#9CA3AF', textTransform: 'uppercase' }}>
-                                        Claim Type:
-                                      </span>
-                                      <span style={{
-                                        fontSize: '0.6875rem',
-                                        color: '#6D28D9',
-                                        background: '#F5F3FF',
-                                        padding: '1px 6px',
-                                        borderRadius: '3px',
-                                        border: '1px solid #EDE9FE',
-                                        fontWeight: 500,
-                                        textTransform: 'capitalize',
-                                      }}>
-                                        {(claim.claimType || 'factual').replace(/_/g, ' ')} assertion
-                                      </span>
-                                    </div>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
+                    {/* 3. Chronological Timeline */}
+                    <TimelineSection timeline={msg.timeline} />
 
-                        {/* Sources */}
-                        <SourcesSection sources={msg.sources} moreSources={msg.moreSources} />
-                      </>
-                    ) : msg.mode === 'research' ? (
-                      /* ================= RESEARCH MODE ================= */
-                      <>
-                        {/* Executive Synthesis */}
-                        <div className="ask-workspace__report-body">
-                          {(msg.executiveSummary || msg.answer || '')
-                            .split('\n\n')
-                            .map((paragraph, pIdx) => (
-                              <CleanParagraph key={pIdx} text={paragraph} />
-                            ))}
-                        </div>
+                    {/* 4. Primary Evidence Sources */}
+                    <SourcesSection sources={msg.sources} moreSources={msg.moreSources} />
 
-                        {/* Key Developments */}
-                        <KeyDevelopmentsList developments={msg.keyDevelopments} />
+                    {/* 5. Collapsible Layer 2 Evidence Audit Drawer */}
+                    <EvidenceDrawer msg={msg} />
 
-                        {/* Causal Reasoning Sequence */}
-                        {msg.causalChain?.stages && Object.values(msg.causalChain.stages).some((s) => s.status !== 'MISSING_EVIDENCE') && (
-                          <div className="ask-workspace__causal-section">
-                            <div className="ask-workspace__section-heading">
-                              <span>⤹</span> Causal Sequence & Mechanism
-                            </div>
-                            <div className="ask-workspace__causal-grid">
-                              {Object.entries(msg.causalChain.stages)
-                                .filter(([_, data]) => data.status !== 'MISSING_EVIDENCE')
-                                .map(([stage, data]) => (
-                                  <div key={stage} className="ask-workspace__causal-card">
-                                    <div className="ask-workspace__causal-header">
-                                      <span className="ask-workspace__causal-stage">{stage.replace(/_/g, ' ')}</span>
-                                      <span className={`ask-workspace__causal-badge ${data.status === 'SUPPORTED' ? 'ask-workspace__causal-badge--supported' : 'ask-workspace__causal-badge--inferred'}`}>
-                                        {data.status}
-                                      </span>
-                                    </div>
-                                    <p className="ask-workspace__causal-desc">{data.description}</p>
-                                  </div>
-                                ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* ML Forecast Card */}
-                        <MLForecastCard forecast={msg.mlForecast} mode={msg.mode} queryIntent={msg.queryIntent} />
-
-                        {/* Connected Knowledge Graph Entities */}
-                        {msg.graphContext?.entities && msg.graphContext.entities.length > 0 && (
-                          <div style={{ marginTop: '1rem', paddingTop: '0.75rem', borderTop: '1px solid #F3F4F6' }}>
-                            <span className="ask-workspace__section-heading">
-                              <span>🕸</span> Knowledge Graph Entities
-                            </span>
-                            <div className="ask-workspace__entities-grid">
-                              {msg.graphContext.entities.slice(0, 8).map((ent, eIdx) => (
-                                <div key={eIdx} className="ask-workspace__entity-chip">
-                                  <strong>{ent.name}</strong>
-                                  <span className="ask-workspace__entity-role">({ent.role})</span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Associated Living Events */}
-                        {msg.events && msg.events.length > 0 && (
-                          <div style={{ marginTop: '1rem', paddingTop: '0.75rem', borderTop: '1px solid #F3F4F6' }}>
-                            <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#4B5563', textTransform: 'uppercase' }}>
-                              Related Living Events:
-                            </span>
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '4px' }}>
-                              {msg.events.map((ev) => (
-                                <Link
-                                  key={ev.id}
-                                  to={`/event/${ev.id}`}
-                                  style={{
-                                    fontSize: '0.75rem',
-                                    color: '#6D28D9',
-                                    background: '#F5F3FF',
-                                    padding: '2px 8px',
-                                    borderRadius: '4px',
-                                    textDecoration: 'none',
-                                    border: '1px solid #DDD6FE',
-                                  }}
-                                >
-                                  {ev.title} ↗
-                                </Link>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Sources */}
-                        <SourcesSection sources={msg.sources} moreSources={msg.moreSources} />
-                      </>
-                    ) : (
-                      /* ================= ASK MODE (ANSWER-FIRST HIERARCHY) ================= */
-                      <>
-                        {/* 1. Direct Answer */}
-                        <div className="ask-workspace__report-body">
-                          {(msg.directAnswer || msg.executiveSummary || msg.answer || '')
-                            .split('\n\n')
-                            .map((paragraph, pIdx) => (
-                              <CleanParagraph key={pIdx} text={paragraph} />
-                            ))}
-                        </div>
-
-                        {/* 2. Key Developments Cards */}
-                        <KeyDevelopmentsList developments={msg.keyDevelopments} />
-
-                        {/* 3. Primary Evidence Sources */}
-                        <SourcesSection sources={msg.sources} moreSources={msg.moreSources} />
-
-                        {/* 4. Collapsible Evidence & Verification Drawer */}
-                        <EvidenceDrawer msg={msg} />
-
-                        {/* 5. Forecast ONLY IF user explicitly requested a forecast */}
-                        <MLForecastCard forecast={msg.mlForecast} mode={msg.mode} queryIntent={msg.queryIntent} />
-                      </>
-                    )}
+                    {/* 6. Calibrated Forecast ONLY IF user explicitly requested a forecast */}
+                    <MLForecastCard forecast={msg.mlForecast} mode="ask" queryIntent={msg.queryIntent} />
                   </div>
                 )}
               </div>
@@ -1211,7 +1102,7 @@ export default function AskPage() {
               <div className="ask-workspace__report-card" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <div className="loading__spinner" style={{ width: '20px', height: '20px' }} />
                 <span style={{ fontSize: '0.875rem', color: '#6B7280' }}>
-                  Cross-referencing multi-lane dispatches, evaluating status, and synthesizing report...
+                  Cross-referencing dispatches, verifying evidence, and synthesizing response...
                 </span>
               </div>
             </div>
@@ -1228,14 +1119,8 @@ export default function AskPage() {
               className="ask-workspace__input-field"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={
-                mode === 'fact_check'
-                  ? 'Paste an article URL, video link, or statement to fact-check...'
-                  : mode === 'research'
-                  ? 'Enter deep investigative query or topic...'
-                  : 'Ask a question, paste an article URL, or video URL...'
-              }
-              aria-label="Research query or URL input"
+              placeholder="Ask a question, investigate a topic, or paste an article URL..."
+              aria-label="Ask query or URL input"
               disabled={loading}
             />
             <button
@@ -1243,12 +1128,12 @@ export default function AskPage() {
               className="ask-workspace__submit-btn"
               disabled={!input.trim() || loading}
             >
-              {loading ? 'Researching...' : 'Research →'}
+              {loading ? 'Synthesizing...' : 'Ask →'}
             </button>
           </div>
           <div className="ask-workspace__input-hint">
-            <span>Accepts text questions, topics, public article URLs, and video URLs.</span>
-            <span>History and referents preserved across follow-up queries.</span>
+            <span>Accepts natural language questions, topics, and article URLs. Evidence audit and citations attached.</span>
+            <span>Historical memory and conversation context preserved across queries.</span>
           </div>
         </form>
       </div>

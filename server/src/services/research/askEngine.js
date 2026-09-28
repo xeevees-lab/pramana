@@ -8,7 +8,9 @@ import { buildTemporalSequence } from '../intelligence/temporalEngine.js';
 import { analyzeNarratives } from '../intelligence/narrativeAnalyzer.js';
 import { computeGroundedForecast } from '../intelligence/forecastEngine.js';
 import { verifyClaim, classifySourceHierarchy, getDetailedSourceGroups } from '../intelligence/claimVerifier.js';
+import { classifyInputIntent, filterEvidenceForClaim } from '../intelligence/claimRelevance.js';
 import { searchExternalFactChecks } from '../intelligence/externalFactCheck.js';
+import { generateGroundedSynthesis, getAIProvider } from '../ai/index.js';
 import { getGeminiClient, isGeminiConfigured } from '../gemini.js';
 import { query } from '../../db/pool.js';
 
@@ -72,34 +74,39 @@ export function getQueryRelevantVerifiedPicture(userQuery, claims = []) {
 }
 
 /**
- * Process a research or fact-checking inquiry through the complete
+ * Process an intelligence research or fact-checking inquiry through the
  * Two-Stage Pramāṇa Research Intelligence Brain.
+ *
+ * Adheres strictly to:
+ * RETRIEVAL → RELEVANCE → VERIFICATION → REASONING → RESPONSE
  *
  * @param {object} params
  * @param {string} [params.query] - User question, topic, or claim
- * @param {'ask'|'fact_check'|'research'} [params.mode='ask'] - Operation mode
+ * @param {'ask'|'fact_check'} [params.mode='ask'] - Operation mode (Deep Research completely removed)
  * @param {Array<{role: string, content: string}>} [params.conversationHistory=[]] - Multi-turn conversation context
  * @param {string} [params.url] - Optional article or video URL to inspect
  * @param {string} [params.userId] - Authenticated user ID (if logged in)
  * @param {object} [params.topicContext={}] - Persisted conversation topic context for follow-up questions
  * @param {string|object} [params.pageContext=null] - Page context (explicit query always has priority)
- * @returns {Promise<object>} Structured intelligence response
+ * @returns {Promise<object>} Structured two-layer intelligence response
  */
 export async function processResearchQuery({
   query: userQuery = '',
-  mode = 'ask',
+  mode: rawMode = 'ask',
   conversationHistory = [],
   url = null,
   userId = null,
   topicContext = {},
   pageContext = null,
 } = {}) {
+  // Normalize mode: Deep Research is completely removed; map any legacy 'research' call to 'ask'
+  const mode = rawMode === 'fact_check' ? 'fact_check' : 'ask';
+
   let effectiveQuery = (userQuery || '').trim();
   let targetUrl = (url || '').trim();
 
   // EXPLICIT QUERY PRECEDENCE:
   // User's explicit query always takes precedence over pageContext.
-  // If userQuery is empty, fallback to pageContext if provided.
   if (!effectiveQuery && pageContext) {
     effectiveQuery = typeof pageContext === 'string' ? pageContext : (pageContext.title || '');
   }
@@ -166,7 +173,11 @@ export async function processResearchQuery({
   let sufficiency = evaluateEvidenceSufficiency(queryInfo, articles);
   let externalArticles = [];
 
-  if (!sufficiency.isSufficient) {
+  // Trigger external research if internal evidence is insufficient or question is about current/recent developments
+  const isCurrentQuery = temporalIntent === 'CURRENT_STATUS' ||
+    /current|latest|recent|status|update|today|now|2025|2026|proposals/i.test(effectiveQuery);
+
+  if (!sufficiency.isSufficient || isCurrentQuery) {
     try {
       externalArticles = await retrieveExternalAuthoritativeResearch(queryInfo);
       if (externalArticles.length > 0) {
@@ -183,7 +194,6 @@ export async function processResearchQuery({
     if (!item) return false;
     const corpus = `${item.title} ${item.summary || ''}`.toLowerCase();
 
-    // If candidate exclusively matches demoted types for this query intent, suppress
     const demotedTypes = queryIntent.demotedEventTypes || [];
     const itemTypes = item.event_types || [];
     if (demotedTypes.length > 0 && itemTypes.length > 0) {
@@ -240,9 +250,9 @@ export async function processResearchQuery({
   // 3. Narrative Framing Analysis
   const narrativeReport = await analyzeNarratives(articles, narratives, true);
 
-  // 4. Deterministic ML Escalation Forecast (Strictly suppressed in Ask mode unless future requested)
+  // 4. Deterministic ML Escalation Forecast (Strictly suppressed in Ask mode unless future explicitly requested)
   let mlForecast = null;
-  const shouldProduceForecast = mode === 'research' || queryIntent.forecastRequested === true;
+  const shouldProduceForecast = queryIntent.forecastRequested === true;
 
   if (shouldProduceForecast) {
     mlForecast = await computeGroundedForecast({
@@ -260,7 +270,7 @@ export async function processResearchQuery({
     };
   }
 
-  // 5. Deterministic Claim Verification with Syndication Check
+  // 5. Deterministic Claim Verification with Relevance Gating
   const verifiedClaims = [];
   if (dbClaims.length > 0) {
     for (const c of dbClaims) {
@@ -272,6 +282,7 @@ export async function processResearchQuery({
         claimDate: c.claim_date || null,
         status: v.status,
         badgeLabel: v.badgeLabel,
+        evidenceState: v.evidenceState,
         independentSourceCount: v.independentSourceCount,
         provenance: v.provenance,
         claimType: c.claim_type,
@@ -280,181 +291,203 @@ export async function processResearchQuery({
         explanation: v.explanation,
         supportingEvidence: v.supportingEvidence || [],
         contradictingEvidence: v.contradictingEvidence || [],
+        backgroundEvidence: v.backgroundSources || [],
+        relevanceBreakdown: v.relevanceBreakdown || null,
       });
     }
-  } else if (mode === 'fact_check' && effectiveQuery) {
-    const v = verifyClaim({ text: effectiveQuery }, articles);
-    verifiedClaims.push({
-      id: 'claim-custom',
-      text: effectiveQuery,
-      claimant: 'Submitted Query',
-      claimDate: null,
-      status: v.status,
-      badgeLabel: v.badgeLabel,
-      independentSourceCount: v.independentSourceCount,
-      provenance: v.provenance,
-      claimType: 'factual',
-      infoClass: 'fact',
-      eventTitle: topEvent?.title || null,
-      explanation: v.explanation,
-      supportingEvidence: v.supportingEvidence || [],
-      contradictingEvidence: v.contradictingEvidence || [],
-    });
   }
 
-  // 6. Fact Check Mode Return
+  // =========================================================================
+  // 6. FACT CHECK MODE (Separate Dedicated Terminal & Relevance Gate)
+  // =========================================================================
   if (mode === 'fact_check') {
-    const sourceGroupAnalysis = getDetailedSourceGroups(articles);
+    // A. Broad Topic vs Specific Claim Classification (Section 12, 13, 14)
+    const inputIntent = classifyInputIntent(effectiveQuery);
+    const filteredEvidence = filterEvidenceForClaim(articles, effectiveQuery);
+
     const [externalFactChecks, historicalMemory] = await Promise.all([
       searchExternalFactChecks(effectiveQuery).catch(() => []),
       retrieveHistoricalMemory({ query: effectiveQuery, limit: 8 }).catch(() => ({ articles: [], events: [], claims: [] })),
     ]);
 
-    const relevantVp = getQueryRelevantVerifiedPicture(effectiveQuery, verifiedClaims);
-    const verifiedCount = verifiedClaims.filter(c => c.status === 'VERIFIED').length;
-    const contestedCount = verifiedClaims.filter(c => c.status === 'CONTESTED' || c.status === 'MIXED').length;
-    const contradictedCount = verifiedClaims.filter(c => c.status === 'CONTRADICTED').length;
+    const sourceGroupAnalysis = getDetailedSourceGroups(filteredEvidence.usableEvidence);
 
-    let overallEvidenceState = 'INSUFFICIENT_EVIDENCE';
-    if (contradictedCount > 0) {
-      overallEvidenceState = 'CONTRADICTED';
-    } else if (contestedCount > 0) {
-      overallEvidenceState = 'CONTESTED';
-    } else if (verifiedCount > 0 && sourceGroupAnalysis.independentCount >= 2) {
-      overallEvidenceState = 'SUPPORTED';
-    } else if (verifiedCount > 0) {
-      overallEvidenceState = 'MOSTLY_SUPPORTED';
-    } else if (articles.length > 0) {
-      overallEvidenceState = 'UNSUPPORTED';
+    // Case 1: BROAD TOPIC (e.g. "Trump tariff policy")
+    // Never return "SUPPORTED" simply because articles mention the person or general topic!
+    if (inputIntent.isBroadTopic) {
+      const usableCount = filteredEvidence.usableEvidence.length;
+      let topicSynthesis = '';
+
+      if (usableCount > 0) {
+        const topArticles = filteredEvidence.usableEvidence.slice(0, 3);
+        const summaries = topArticles.map(a => `• ${a.title} (${a.source_name || 'Independent Reporting'}${a.published_at ? `, ${new Date(a.published_at).toLocaleDateString()}` : ''}): ${a.summary || a.content?.slice(0, 160) || ''}`).join('\n\n');
+        topicSynthesis = `The inquiry "${effectiveQuery}" represents a broad policy subject or topic area rather than an atomic, falsifiable factual claim. To verify an assertion with a definitive verdict, please enter a specific claim (e.g., "President Trump announced a 25% tariff on Canadian imports").\n\nDocumented developments in institutional memory regarding this topic include:\n\n${summaries}`;
+      } else {
+        topicSynthesis = `The inquiry "${effectiveQuery}" represents a broad policy subject or domain rather than a discrete factual claim. Fact-checking requires an atomic assertion. No specific tariff proposals or policy enactments were corroborated for this topic in the active search window.`;
+      }
+
+      return {
+        mode: 'fact_check',
+        query: effectiveQuery,
+        isBroadTopic: true,
+        inputType: 'BROAD_TOPIC',
+        verdict: 'BROAD TOPIC — SPECIFIC CLAIM REQUIRED',
+        evidenceState: 'INSUFFICIENT_EVIDENCE',
+        badgeLabel: 'BROAD TOPIC',
+        answer: topicSynthesis,
+        executiveSummary: topicSynthesis,
+        theVerifiedPicture: null,
+        provenance: 'NEWS REPORTING',
+        accessState: 'DIRECT_QUERY',
+        claims: [],
+        articles: filteredEvidence.usableEvidence,
+        backgroundArticles: filteredEvidence.backgroundOnly,
+        keyEvidence: filteredEvidence.usableEvidence,
+        sourceGroups: sourceGroupAnalysis.groups || [],
+        independentSourceCount: sourceGroupAnalysis.independentCount || 0,
+        totalArticlesCount: articles.length,
+        externalFactChecks,
+        historicalContext: historicalMemory,
+        timeline,
+        limitations: 'Broad topic query lacks an atomic, falsifiable predicate. Verification requires a specific factual assertion.',
+        sources: filteredEvidence.usableEvidence.map(a => ({
+          id: a.id,
+          headline: a.title,
+          publisher: a.source_name || 'News Source',
+          publishedAt: a.published_at,
+          excerpt: a.summary || (a.content ? a.content.slice(0, 180) + '...' : ''),
+          relevanceScore: a.relevanceScore || 0.8,
+          relevanceClassification: a.relevanceClassification || 'DIRECTLY_RELEVANT',
+          url: a.url,
+        })),
+      };
     }
 
-    let answerSummary = '';
-    if (overallEvidenceState === 'SUPPORTED') {
-      answerSummary = `Substantive independent corroboration established across ${sourceGroupAnalysis.independentCount} independent source groups (${articles.length} dispatches). Verified assertions supported by credible reporting.`;
-    } else if (overallEvidenceState === 'MOSTLY_SUPPORTED') {
-      answerSummary = `Corroborated by available reporting (${sourceGroupAnalysis.independentCount} source group), but lacks multi-outlet independent redundancy.`;
-    } else if (overallEvidenceState === 'CONTESTED' || overallEvidenceState === 'MIXED') {
-      answerSummary = `Available reporting presents conflicting or contested accounts regarding this assertion. Independent source groups disagree.`;
-    } else if (overallEvidenceState === 'CONTRADICTED') {
-      answerSummary = `Available documentation and authoritative dispatches contradict this assertion.`;
+    // Case 2: SPECIFIC CLAIM (e.g. "Archaeologists in Peru uncovered an ancient tomb")
+    const claimVerification = verifyClaim({ text: effectiveQuery }, filteredEvidence.usableEvidence);
+
+    // Build Long-form AI Evidence Summary (Section 16)
+    let aiEvidenceSummary = '';
+    const indepCount = claimVerification.independentSourceCount || 0;
+    const bgCount = filteredEvidence.backgroundOnly.length;
+    const state = claimVerification.evidenceState || 'INSUFFICIENT_EVIDENCE';
+
+    if (state === 'SUPPORTED') {
+      aiEvidenceSummary = `This assertion is corroborated across ${indepCount} independent news reporting group(s) (${filteredEvidence.usableEvidence.length} direct dispatch(es), wire copies de-duplicated). Authoritative sources substantiate the key details of this claim.`;
+    } else if (state === 'MOSTLY_SUPPORTED') {
+      aiEvidenceSummary = `Corroborated by available dispatches (${indepCount} reporting group), but secondary independent corroboration from distinct publishing networks remains limited in the active corpus.`;
+    } else if (state === 'CONTESTED' || state === 'MIXED') {
+      aiEvidenceSummary = `Available credible reporting presents contradictory or disputed findings regarding this assertion. Conflicting accounts exist across reputable reporting channels.`;
+    } else if (state === 'CONTRADICTED') {
+      aiEvidenceSummary = `Authoritative reporting and independent documentation directly dispute or refute this claim.`;
     } else {
-      answerSummary = `Insufficient independent corroborated evidence in the available knowledge corpus to establish or dispute this assertion.`;
+      aiEvidenceSummary = bgCount > 0
+        ? `Retrieved dispatches mention the subject or actor (${bgCount} background record(s)), but fail to substantiate the specific factual action or predicate asserted in this claim. Classified as insufficient evidence.`
+        : `There is insufficient independent evidence available in the PRAMĀṆA knowledge corpus to corroborate or refute this claim.`;
     }
+
+    const relevantVp = getQueryRelevantVerifiedPicture(effectiveQuery, [claimVerification]);
 
     return {
       mode: 'fact_check',
       query: effectiveQuery,
-      targetUrl,
-      answer: answerSummary,
-      executiveSummary: answerSummary,
-      evidenceState: overallEvidenceState,
+      isBroadTopic: false,
+      inputType: 'SPECIFIC_CLAIM',
+      verdict: state,
+      evidenceState: state,
+      badgeLabel: claimVerification.badgeLabel,
+      answer: aiEvidenceSummary,
+      executiveSummary: aiEvidenceSummary,
+      aiEvidenceSummary,
       theVerifiedPicture: relevantVp ? (relevantVp.text || relevantVp.content) : null,
-      provenance: 'NEWS REPORTING',
+      provenance: claimVerification.provenance || 'NEWS REPORTING',
       accessState: videoAnalysis ? 'METADATA_ONLY' : (urlAnalysis ? 'FULL_CONTENT_ANALYZED' : 'DIRECT_QUERY'),
-      claims: verifiedClaims,
-      articles,
-      events,
-      causalChain,
-      timeline,
-      sourceGroups: sourceGroupAnalysis.groups || [],
-      independentSourceCount: sourceGroupAnalysis.independentCount || 0,
+      claims: [
+        {
+          id: 'claim-audit',
+          text: effectiveQuery,
+          status: claimVerification.status,
+          badgeLabel: claimVerification.badgeLabel,
+          evidenceState: claimVerification.evidenceState,
+          independentSourceCount: claimVerification.independentSourceCount,
+          explanation: claimVerification.explanation,
+          claimType: 'factual',
+          infoClass: 'fact',
+        }
+      ],
+      articles: filteredEvidence.usableEvidence,
+      backgroundArticles: filteredEvidence.backgroundOnly,
+      keyEvidence: filteredEvidence.usableEvidence,
+      contradictingEvidence: [],
+      sourceGroups: claimVerification.supportingSourceGroups || sourceGroupAnalysis.groups || [],
+      independentSourceCount: indepCount,
       totalArticlesCount: articles.length,
       externalFactChecks,
       historicalContext: historicalMemory,
-      mlForecast: mlForecast?.status === 'FORECAST_PRODUCED' ? mlForecast : { status: 'NO_FORECAST_JUSTIFIED', modelVersion: 'pramana-calibrated-logreg-v1.2' },
-      eventFamily,
-      videoNote: videoAnalysis?.note || null,
-      sources: articles.map(a => ({
+      timeline,
+      limitations: state === 'INSUFFICIENT_EVIDENCE'
+        ? 'Direct empirical evidence addressing this specific assertion was not documented in available dispatches.'
+        : null,
+      sources: filteredEvidence.usableEvidence.map(a => ({
         id: a.id,
         headline: a.title,
         publisher: a.source_name || 'News Source',
         publishedAt: a.published_at,
         excerpt: a.summary || (a.content ? a.content.slice(0, 180) + '...' : ''),
-        reliabilityScore: a.reliability_score ? Math.round(a.reliability_score * 100) : 50,
-        wireService: a.wire_service || null,
+        relevanceScore: a.relevanceScore || 0.8,
+        relevanceClassification: a.relevanceClassification || 'DIRECTLY_RELEVANT',
         url: a.url,
       })),
     };
   }
 
-  // 7. Grounded Synthesis for Ask & Deep Research Modes
-  let executiveSummary = '';
-  let theVerifiedPicture = '';
+  // =========================================================================
+  // 7. CONVERSATIONAL ASK MODE (Long-Form Answer & Two-Layer Architecture)
+  // =========================================================================
+  let directAnswer = '';
+  let citations = [];
   let provenance = 'NEWS REPORTING';
 
-  if (isGeminiConfigured() && (articles.length > 0 || events.length > 0 || urlAnalysis || videoAnalysis)) {
-    const client = getGeminiClient();
-    if (client) {
-      const historyContext = conversationHistory.slice(-4).map(m =>
-        `${m.role.toUpperCase()}: ${m.content}`
-      ).join('\n');
+  // Format context items for grounded LLM synthesis
+  const contextItems = (relevantArticles.length > 0 ? relevantArticles : articles).slice(0, 6);
 
-      const eventsSummary = relevantEvents.slice(0, 3).map(e =>
-        `Event: ${e.title} (${e.category}) | Status: ${e.status} | Severity: ${e.severity}\nSummary: ${e.summary}`
-      ).join('\n\n');
+  if (sufficiency.isSufficient && contextItems.length > 0) {
+    const historyContext = conversationHistory.slice(-4).map(m =>
+      `${m.role.toUpperCase()}: ${m.content}`
+    ).join('\n');
 
-      const articlesSummary = articles.slice(0, 5).map(a =>
-        `[${a.source_name || 'Source'} (${classifySourceHierarchy(a)})]: "${a.title}"\n${a.summary || ''}`
-      ).join('\n\n');
+    const eventsSummary = relevantEvents.slice(0, 3).map(e =>
+      `Event: ${e.title} (${e.category}) | Status: ${e.status} | Severity: ${e.severity}\nSummary: ${e.summary}`
+    ).join('\n\n');
 
-      const claimsSummary = verifiedClaims.slice(0, 6).map(c =>
-        `- [${c.status} (${c.independentSourceCount} indep source(s))]: "${c.text}"`
-      ).join('\n');
+    const articlesSummary = contextItems.map(a =>
+      `[${a.source_name || 'Source'} (${classifySourceHierarchy(a)})]: "${a.title}"\n${a.summary || a.content?.slice(0, 250) || ''}`
+    ).join('\n\n');
 
-      const supportedHypothesesText = supportedHypotheses.length > 0
-        ? supportedHypotheses.map(h => `- Confirmed Mechanism: ${h.hypothesis}`).join('\n')
-        : 'None verified in dispatches.';
+    const claimsSummary = verifiedClaims.slice(0, 5).map(c =>
+      `- [${c.badgeLabel || c.status} (${c.independentSourceCount} indep source(s))]: "${c.text}"`
+    ).join('\n');
 
-      let urlContext = '';
-      if (urlAnalysis?.text) {
-        urlContext = `\nRetrieved Article Content (${urlAnalysis.url}):\nTitle: ${urlAnalysis.title}\n${urlAnalysis.text.slice(0, 2500)}`;
-      }
-      if (videoAnalysis?.title) {
-        urlContext = `\nRetrieved Public Video Metadata (${videoAnalysis.url}):\nTitle: ${videoAnalysis.title}\nChannel: ${videoAnalysis.author}\nNote: ${videoAnalysis.note}`;
-      }
+    let urlContext = '';
+    if (urlAnalysis?.text) {
+      urlContext = `\nRetrieved Article Content (${urlAnalysis.url}):\nTitle: ${urlAnalysis.title}\n${urlAnalysis.text.slice(0, 2500)}`;
+    }
+    if (videoAnalysis?.title) {
+      urlContext = `\nRetrieved Public Video Metadata (${videoAnalysis.url}):\nTitle: ${videoAnalysis.title}\nChannel: ${videoAnalysis.author}\nNote: ${videoAnalysis.note}`;
+    }
 
-      const isAskMode = mode === 'ask';
-      const prompt = isAskMode
-        ? `You are Pramāṇa's direct, conversational news intelligence analyst.
-Synthesize a concise, direct, evidence-grounded answer (1 to 2 clear paragraphs) answering the user's inquiry based STRICTLY on the corroborated evidence below.
-
-CRITICAL INSTRUCTIONS:
-1. Ground truth only: Do NOT invent facts, statistics, or details not present in the snippets.
-2. Direct conversational answer first: Answer the question clearly and immediately. Do not dump references or repeat the user's query.
-3. No markdown headings: DO NOT use markdown headers (no "###", no "**Title:**").
-4. Objectivity: Objective, grounded news intelligence tone.
-
-Conversation History:
-${historyContext || 'None'}
-
-User Inquiry:
-${effectiveQuery}
-
-Verified Events in System:
-${eventsSummary || 'No direct event match.'}
-
-Corroborated Reporting:
-${articlesSummary || 'No matching dispatches.'}
-
-Evaluated Claims:
-${claimsSummary || 'None extracted.'}
-
-Corroborated Search Hypotheses:
-${supportedHypothesesText}
-${urlContext}
-
-Answer:`
-        : `You are Pramāṇa's lead news research intelligence analyst.
-Synthesize an evidence-grounded research intelligence summary answering the user's inquiry based STRICTLY on the corroborated evidence below.
+    const synthesisPrompt = `You are Pramāṇa's principal news intelligence analyst.
+Synthesize a comprehensive, well-structured, evidence-grounded intelligence answer (approximately 2 to 4 clear, readable paragraphs) addressing the user's inquiry based STRICTLY on the corroborated evidence below.
 
 CRITICAL INSTRUCTIONS:
 1. Ground truth only: Do NOT invent facts, statistics, historical dates, or predictions not present in the snippets.
-2. Provide a clean, cohesive research prose answer (2 to 3 paragraphs). DO NOT include markdown headings (no "###", no "**Title:**").
-3. Distinctly cover:
-   - What the corroborated reporting establishes as established facts.
-   - The broader context and timeline.
-   - What remains unverified or uncertain in current coverage.
-4. Tone: Rigorous, objective research prose (e.g. "Available reporting indicates...", "Corroborated sources confirm..."). Never reference internal database terms (never say "in our database" or "retrieved dispatches").
+2. Structured long-form prose: Provide a thorough, cohesive explanation:
+   - What is currently known and reported.
+   - Historical context, background, and timeline where relevant.
+   - Key entities involved and their actions.
+   - What remains uncertain, contested, or developing.
+3. No markdown headings: DO NOT use markdown headers (no "###", no "**Title:**").
+4. Neutrality: Maintain strict objectivity. Distinguish official statements from reported developments. Never express personal or political bias.
 
 Conversation History:
 ${historyContext || 'None'}
@@ -462,7 +495,7 @@ ${historyContext || 'None'}
 User Inquiry:
 ${effectiveQuery}
 
-Verified Events in System:
+Verified Events in Institutional Memory:
 ${eventsSummary || 'No direct event match.'}
 
 Corroborated Reporting:
@@ -470,61 +503,55 @@ ${articlesSummary || 'No matching dispatches.'}
 
 Evaluated Claims:
 ${claimsSummary || 'None extracted.'}
-
-Corroborated Search Hypotheses:
-${supportedHypothesesText}
 ${urlContext}
 
-Research Summary:`;
+Answer:`;
 
-      try {
-        const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-        const callPromise = client.models.generateContent({
-          model,
-          contents: prompt,
-        });
-        const timeoutPromise = new Promise((_, rej) =>
-          setTimeout(() => rej(new Error('Ask synthesis timeout')), 6000)
-        );
-        const response = await Promise.race([callPromise, timeoutPromise]);
-        executiveSummary = response.text.trim().replace(/^###\s+/gm, '').replace(/\*\*/g, '');
-        provenance = 'PRIMARY SOURCE';
-      } catch (err) {
-        // Fallback to deterministic synthesis
-      }
+    try {
+      const groundedResult = await generateGroundedSynthesis({
+        prompt: synthesisPrompt,
+        contextItems,
+        useSearchGrounding: isCurrentQuery,
+      });
+
+      directAnswer = groundedResult.text
+        .replace(/^###\s+/gm, '')
+        .replace(/^#{1,6}\s+/gm, '')
+        .trim();
+
+      citations = groundedResult.citations || [];
+      provenance = groundedResult.isFallback ? 'NEWS REPORTING' : 'PRIMARY SOURCE';
+    } catch (llmErr) {
+      console.warn('[AskEngine] Synthesis error, engaging fallback:', llmErr.message);
     }
   }
 
-  // 8. Honest Insufficiency Check and Deterministic Fallback
+  // 8. Honest Insufficiency Check and Fallback
   if (!sufficiency.isSufficient) {
     if (queryIntent.primaryIntent === 'PRODUCT_LAUNCH' || queryIntent.primaryIntent === 'MODEL_RELEASE') {
-      executiveSummary = 'No sufficiently supported recent product-launch or model-release information is available in the current evidence set.';
+      directAnswer = 'No sufficiently supported recent product-launch or model-release information is available in the current evidence set.';
     } else if (queryIntent.primaryIntent === 'DISASTER_STATUS') {
-      executiveSummary = 'No corroborated recent disaster or earthquake reports are currently documented for this specific location.';
+      directAnswer = 'No corroborated recent disaster or earthquake reports are currently documented for this specific location.';
     } else if (queryIntent.primaryIntent === 'RESEARCH_FINDING' || queryIntent.primaryIntent === 'SCIENTIFIC_DISCOVERY') {
-      executiveSummary = 'No empirical research findings or published scientific discoveries are documented for this query in current evidence.';
+      directAnswer = 'No empirical research findings or published scientific discoveries are documented for this query in current evidence.';
     } else {
-      executiveSummary = 'No sufficiently supported recent information is available in the current evidence set to answer this inquiry.';
+      directAnswer = 'No sufficiently supported recent information is available in the current evidence set to answer this inquiry.';
     }
-  } else if (!executiveSummary) {
+  } else if (!directAnswer) {
     if (relevantEvents.length > 0) {
       const ev = relevantEvents[0];
-      executiveSummary = mode === 'ask'
-        ? `${ev.summary} (${ev.source_count || 1} corroborated source(s)).`
-        : `${ev.summary} This situation is tracked across ${ev.source_count || 1} independent source(s) and ${ev.article_count || 1} recorded dispatch(es).`;
+      directAnswer = `${ev.summary} This situation is tracked across ${ev.source_count || 1} independent source(s) and ${ev.article_count || 1} recorded dispatch(es).`;
     } else if (relevantArticles.length > 0) {
-      executiveSummary = mode === 'ask'
-        ? `Reports indicate that "${relevantArticles[0].title}" (${relevantArticles[0].source_name || 'News Source'}).`
-        : `Corroborated reporting from independent sources confirms coverage on this topic, led by reports such as "${relevantArticles[0].title}" from ${relevantArticles[0].source_name || 'News Source'}.`;
+      directAnswer = `Reports indicate that "${relevantArticles[0].title}" (${relevantArticles[0].source_name || 'News Source'}). Corroborated reporting from independent sources confirms coverage on this topic.`;
     } else {
-      executiveSummary = `No independent corroborated reports or living events currently document "${effectiveQuery}". You can monitor the Live Wire as fresh dispatches are ingested.`;
+      directAnswer = `No independent corroborated reports or living events currently document "${effectiveQuery}". You can monitor the Live Wire as fresh dispatches are ingested.`;
     }
   }
 
   const relevantVp = getQueryRelevantVerifiedPicture(effectiveQuery, verifiedClaims);
-  theVerifiedPicture = relevantVp
+  const theVerifiedPicture = relevantVp
     ? (relevantVp.text || relevantVp.content)
-    : (topEvent?.summary ? topEvent.summary.slice(0, 180) : executiveSummary.slice(0, 180));
+    : (topEvent?.summary ? topEvent.summary.slice(0, 180) : directAnswer.slice(0, 180));
 
   // 9. Construct First-Class Current Status vs Recent Event Object
   const isHistorical = temporalIntent === 'HISTORICAL';
@@ -547,7 +574,6 @@ Research Summary:`;
     ? 'CORROBORATED'
     : (sufficiency.evidenceState || (temporalIntent === 'CURRENT_STATUS' ? 'CURRENT_ACTIVITY_NOT_FOUND' : 'NO_RELEVANT_EVIDENCE_FOUND'));
 
-  // Target articles pool (only relevant items when sufficient)
   const targetArticles = sufficiency.isSufficient
     ? (relevantArticles.length > 0 ? relevantArticles : articles)
     : [];
@@ -567,7 +593,7 @@ Research Summary:`;
     url: a.url,
   }));
 
-  // Structured Key Developments for Answer-First hierarchy (Part 15)
+  // Structured Key Developments
   const keyDevelopments = [];
   if (sufficiency.isSufficient && targetArticles.length > 0) {
     for (const art of targetArticles.slice(0, 4)) {
@@ -586,11 +612,11 @@ Research Summary:`;
   // Source Group Analysis with Syndication Deduplication
   const sourceGroupAnalysis = getDetailedSourceGroups(targetArticles.length > 0 ? targetArticles : articles);
 
-  // Historical Memory Retrieval for temporal queries and deep research
+  // Historical Memory Retrieval for temporal queries
   let historicalMemory = null;
   const parsedTemporal = parseTemporalConstraints(effectiveQuery);
-  const isTemporal = Boolean(parsedTemporal?.isTemporalQuery || temporalIntent === 'HISTORICAL' || mode === 'research');
-  if (isTemporal || mode === 'research') {
+  const isTemporal = Boolean(parsedTemporal?.isTemporalQuery || temporalIntent === 'HISTORICAL');
+  if (isTemporal) {
     try {
       historicalMemory = await retrieveHistoricalMemory({
         query: effectiveQuery,
@@ -604,42 +630,38 @@ Research Summary:`;
     }
   }
 
-  // Citations mapping
-  const citations = (targetArticles.length > 0 ? targetArticles : articles).slice(0, 6).map((a, idx) => ({
-    citationIndex: idx + 1,
-    id: a.id,
-    title: a.title,
-    publisher: a.source_name || 'News Source',
-    publishedAt: a.published_at,
-    url: a.url,
-    isWireReprint: Boolean(a.is_wire_reprint),
-    reliabilityScore: a.reliability_score ? Math.round(a.reliability_score * 100) : 50,
-  }));
+  // Preserve explicit citations from database if none came from LLM
+  if (citations.length === 0) {
+    citations = (targetArticles.length > 0 ? targetArticles : articles).slice(0, 6).map((a, idx) => ({
+      citationIndex: idx + 1,
+      id: a.id,
+      title: a.title,
+      publisher: a.source_name || 'News Source',
+      publishedAt: a.published_at,
+      url: a.url,
+      isWireReprint: Boolean(a.is_wire_reprint),
+      reliabilityScore: a.reliability_score ? Math.round(a.reliability_score * 100) : 50,
+    }));
+  }
 
-  // Deep Research Multi-Step Plan with real execution metrics
-  const researchPlan = mode === 'research' ? {
-    steps: [
-      { id: 1, title: 'Question Decomposition & Query Intent', status: 'completed', details: `Intent: ${queryIntent.primaryIntent || 'General'}; extracted ${queryHighSignalTokens.length} signal tokens.` },
-      { id: 2, title: 'Entity & Location Resolution', status: 'completed', details: `Identified ${entities.length} entities and ${relevantEvents.length} events from knowledge corpus.` },
-      { id: 3, title: 'Multi-Lane Corpus Retrieval', status: 'completed', details: `Retrieved ${articles.length} dispatches across semantic and lexical lanes.` },
-      { id: 4, title: 'Historical Institutional Memory', status: 'completed', details: `Historical check retrieved ${historicalMemory?.totalArticles || 0} historical records across corpus.` },
-      { id: 5, title: 'Source Deduplication & Syndication Analysis', status: 'completed', details: `Identified ${sourceGroupAnalysis.independentCount} independent source groups across ${articles.length} dispatches.` },
-      { id: 6, title: 'Claim & Contradiction Audit', status: 'completed', details: `Audited ${verifiedClaims.length} assertions; evidence state: ${evidenceState}.` },
-      { id: 7, title: 'Timeline & Precedence Synthesis', status: 'completed', details: `Constructed ${timeline.length}-milestone chronological sequence with grounded citations.` }
-    ]
-  } : null;
-
-  // Structured Evidence Drawer for Optional Verification (Part 15 & 16)
+  // Two-Layer Response Architecture: Layer 2 Evidence Audit Drawer
   const evidenceDrawer = {
     verifiedClaimsCount: verifiedClaims.length,
     claims: verifiedClaims,
     supportedHypotheses,
     causalLinksCount: (causalChain || []).length,
-    isOpenByDefault: mode === 'fact_check',
+    isOpenByDefault: false,
+    sourceGroupsCount: sourceGroupAnalysis.independentCount,
+    sourceGroups: sourceGroupAnalysis.groups || [],
+    internalRecordsCount: targetArticles.filter(a => !a.is_external).length,
+    externalRecordsCount: targetArticles.filter(a => a.is_external).length,
+    uncertaintyExplanation: !sufficiency.isSufficient
+      ? 'Evidence is currently incomplete or uncorroborated in latest feeds.'
+      : 'Corroborated across independent reporting networks.',
   };
 
   return {
-    mode,
+    mode: 'ask',
     query: effectiveQuery,
     temporalIntent,
     queryIntent,
@@ -649,9 +671,9 @@ Research Summary:`;
     targetUrl,
     urlAnalysis: urlAnalysis || null,
     videoAnalysis: videoAnalysis || null,
-    executiveSummary,
-    answer: executiveSummary, // backwards compatibility
-    directAnswer: executiveSummary,
+    executiveSummary: directAnswer,
+    answer: directAnswer,
+    directAnswer,
     keyDevelopments,
     evidenceDrawer,
     theVerifiedPicture,
@@ -676,7 +698,6 @@ Research Summary:`;
     independentSourceCount: sourceGroupAnalysis.independentCount || 0,
     sourceGroupAnalysis,
     historicalContext: historicalMemory,
-    researchPlan,
     citations,
   };
 }
