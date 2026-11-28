@@ -19,11 +19,19 @@
 ![Gemini](https://img.shields.io/badge/Gemini-flash--lite-EFEAFB?style=flat-square&labelColor=F6F6F4&logo=googlegemini&logoColor=6B21A8)
 ![Firebase](https://img.shields.io/badge/Firebase-Auth-FBF3E0?style=flat-square&labelColor=F6F6F4&logo=firebase&logoColor=B8860B)
 
-![Status](https://img.shields.io/badge/status-research_brain_live-E8F2EA?style=flat-square&labelColor=F6F6F4)
+![Status](https://img.shields.io/badge/status-offline_·_see_demo_video-FBF3E0?style=flat-square&labelColor=F6F6F4)
 ![Tests](https://img.shields.io/badge/tests-91_across_17_suites-E9EEFB?style=flat-square&labelColor=F6F6F4)
 ![Tables](https://img.shields.io/badge/schema-18_tables_·_4_migrations-EFEAFB?style=flat-square&labelColor=F6F6F4)
 ![Deploy](https://img.shields.io/badge/deploy-Render_+_Vercel-F0F0EE?style=flat-square&labelColor=F6F6F4)
 ![License](https://img.shields.io/badge/license-MIT-E6F4F6?style=flat-square&labelColor=F6F6F4)
+
+<br>
+
+<a href="demo/pramana-demo.mp4"><img src="demo/pramana-demo.gif" alt="Pramāṇa demo: live dashboard, claim audit and Intelligence search" width="90%"></a>
+
+<sub>▶ Live dashboard → claim audit → Intelligence search · <a href="demo/pramana-demo.mp4"><b>watch the full 2-minute walkthrough</b></a></sub>
+
+<sub><i>The hosted deployment (Render + Vercel) is currently offline. The video shows the full system running end to end.</i></sub>
 
 <br>
 
